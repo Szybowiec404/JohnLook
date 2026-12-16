@@ -1,0 +1,540 @@
+// JohnLook for RDR2 Co-op 0.9.2. Local John appearance repair, including during story missions.
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Windows.Forms;
+using RDR2;
+using RDR2.Native;
+using RDR2Coop.Net;
+
+namespace Piec {
+internal static class Profile {
+    public const uint John=0x00B69710, Arthur=0x0D7114C9;
+    public static void Check(Appearance a) {
+        if(a.Model!=John || a.Tags==null || a.Tags.Count<5 || a.Tags.Count>Appearance.MaxTags)
+            throw new InvalidDataException("Invalid John model or piece count");
+        int parts=0;
+        foreach(var t in a.Tags) if(t.Drawable!=0) parts++;
+        if(parts<5) throw new InvalidDataException("Incomplete components");
+    }
+    public static byte[] Encode(Appearance a) {
+        Check(a);
+        using var stream=new MemoryStream();
+        using var w=new BinaryWriter(stream);
+        w.Write(0x314B4C4A); w.Write(a.Model); w.Write((byte)a.Tags.Count);
+        foreach(var t in a.Tags) {
+            w.Write(t.Drawable); w.Write(t.Albedo); w.Write(t.Normal); w.Write(t.Material);
+            w.Write(t.Palette); w.Write(t.Tint0); w.Write(t.Tint1); w.Write(t.Tint2);
+        }
+        w.Write(SHA256.HashData(stream.ToArray()));
+        return stream.ToArray();
+    }
+    public static Appearance Read(string path) {
+        using var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);
+        if(stream.Length<41 || stream.Length>41+23*Appearance.MaxTags) throw new InvalidDataException("Size");
+        using var r=new BinaryReader(stream);
+        var expected=SHA256.HashData(r.ReadBytes((int)stream.Length-32));
+        if(!CryptographicOperations.FixedTimeEquals(expected,r.ReadBytes(32))) throw new InvalidDataException("Checksum");
+        stream.Position=0;
+        if(r.ReadUInt32()!=0x314B4C4A) throw new InvalidDataException("Header");
+        var a=new Appearance {Model=r.ReadUInt32(),Tags=new()};
+        int n=r.ReadByte();
+        if(stream.Length!=41+n*23) throw new InvalidDataException("Tag length");
+        for(int i=0;i<n;i++) a.Tags.Add(new MetaTag {
+            Drawable=r.ReadUInt32(), Albedo=r.ReadUInt32(), Normal=r.ReadUInt32(), Material=r.ReadUInt32(),
+            Palette=r.ReadUInt32(), Tint0=r.ReadByte(), Tint1=r.ReadByte(), Tint2=r.ReadByte()
+        });
+        Check(a); return a;
+    }
+    public static void Save(string path, Appearance a) {
+        var tmp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
+        try {
+            File.WriteAllBytes(tmp,Encode(a));
+            if(Read(tmp).Signature()!=a.Signature()) throw new IOException("Verification failed");
+            if(File.Exists(path)) File.Replace(tmp,path,path+"."+Guid.NewGuid().ToString("N")+".bak");
+            else File.Move(tmp,path);
+        } finally { if(File.Exists(tmp)) File.Delete(tmp); }
+    }
+}
+public sealed class JohnLook : Script {
+    static readonly string Root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"RDR2-Piec","JohnLook");
+    readonly Keys menuKey;
+    bool menuHeld;
+    Action pendingMenuAction;
+    int slot=1;
+    bool advanceHeld,backHeld;
+    string LookPath=>Path.Combine(Root,slot==1?"John.look":$"John-{slot}.look");
+    void NextSlot(int delta) {
+        slot=1+((slot-1+delta+5)%5);
+        string state="pusty";
+        try {
+            if(File.Exists(LookPath)) state="ID "+Profile.Read(LookPath).Signature().ToString("X8");
+        } catch(Exception ex) when(Recoverable(ex)) { state="blad odczytu"; Log("Slot read error "+ex); }
+        Say($"Stroj {slot}/5, {state}");
+    }
+    string undo;
+    int undoPed;
+    bool held;
+    long verifyAt, lastAction=-5000;
+    int verifyPed;
+    uint verifySig;
+    // Keep co-op types out of field metadata: this script can load before RDR2Coop.
+    object verifyLook;
+    public JohnLook() {
+        menuKey=ReadMenuKey();
+        KeyDown+=Down;
+        KeyUp+=(s,e)=>{
+            if(e.KeyCode==menuKey) menuHeld=false;
+            if(e.KeyCode==Keys.F8) held=false;
+            if(e.KeyCode==Keys.PageDown) advanceHeld=false;
+            if(e.KeyCode==Keys.PageUp) backHeld=false;
+        };
+        Tick+=Verify;
+        Tick+=RunMenuAction;
+        Tick+=AutoTick;
+        Log($"JohnLook 1.5.6 menu preview / menu={menuKey} / Ctrl+PageDown or Ctrl+PageUp / Ctrl+F8 capture, Shift+F8 apply, Ctrl+Shift+F8 undo");
+    }
+    static Keys ReadMenuKey() {
+        string path=Path.Combine(Root,"JohnLook.ini");
+        try {
+            Directory.CreateDirectory(Root);
+            if(!File.Exists(path)){
+                using var stream=new FileStream(path,FileMode.CreateNew);
+                using var writer=new StreamWriter(stream);
+                writer.WriteLine("[Controls]");
+                writer.WriteLine("Keybind=ScrollLock");
+                return Keys.Scroll;
+            }
+            bool controls=false;
+            foreach(string raw in File.ReadLines(path)){
+                string line=raw.Trim();
+                if(line.StartsWith("[") && line.EndsWith("]")){
+                    controls=line.Equals("[Controls]",StringComparison.OrdinalIgnoreCase);
+                    continue;
+                }
+                int equals=line.IndexOf('=');
+                if(!controls || equals<0 || !line.Substring(0,equals).Trim().Equals("Keybind",StringComparison.OrdinalIgnoreCase))continue;
+                string value=line.Substring(equals+1).Split(new[]{";","#","//"},StringSplitOptions.None)[0].Trim();
+                if(value.Equals("ScrollLock",StringComparison.OrdinalIgnoreCase))return Keys.Scroll;
+                if(value.Length>0 && char.IsLetter(value[0]) &&
+                   Enum.TryParse<Keys>(value,true,out var key) && Enum.IsDefined(typeof(Keys),key))return key;
+                Log("Invalid [Controls] Keybind; using Scroll Lock.");
+                break;
+            }
+        } catch(Exception ex) when(Recoverable(ex)){
+            Log("Menu configuration could not be read: "+ex.GetBaseException().Message);
+        }
+        return Keys.Scroll;
+    }
+
+    void OpenMenu() {
+        try {
+            string blockedBy=null;
+            if(HUD.IS_PAUSE_MENU_ACTIVE())blockedBy="pause menu";
+            else if(CAM.IS_SCREEN_FADED_OUT()||CAM.IS_SCREEN_FADING_OUT())blockedBy="screen transition";
+            else if(Status<bool>("MissionProbe","InMissionScene"))blockedBy="mission scene";
+            else if(!CAM.IS_GAMEPLAY_CAM_RENDERING())blockedBy="camera outside gameplay";
+            if(blockedBy!=null){
+                Log("Menu key received during "+blockedBy);
+                return;
+            }
+            var pick=Mod("PickList");
+            if((bool)pick.GetProperty("IsOpen").GetValue(null)){
+                Log("Menu key received while another Co-op menu was open");
+                return;
+            }
+            var rows=new List<(string,Action)>();
+            for(int i=1;i<=5;i++){
+                int selected=i;
+                string path=Path.Combine(Root,i==1?"John.look":$"John-{i}.look");
+                string active=i==slot?" (selected)":"";
+                if(File.Exists(path)) rows.Add(($"Wear outfit {i}{active}",()=>QueueOutfit(selected)));
+                else rows.Add(($"Outfit {i}{active} is empty",()=>slot=selected));
+            }
+            rows.Add(($"Save current outfit to slot {slot}",()=>pendingMenuAction=()=>RunOutfitAction(true,false)));
+            rows.Add(("Undo outfit change",()=>pendingMenuAction=()=>RunOutfitAction(false,true)));
+            rows.Add(("Restore John's face",()=>pendingMenuAction=()=>Special(true)));
+            rows.Add(($"Automatic face repair: {(auto?"On":"Off")}",()=>pendingMenuAction=()=>Special(false)));
+            string hint=SafePed()!=0
+                ?"Slots 1 and 2 are protected while playing co-op."
+                :"Use Appear as: John Marston and stand on foot to wear an outfit.";
+            pick.GetMethod("Open",BindingFlags.Public|BindingFlags.Static).Invoke(null,
+                new object[]{"JohnLook",rows,null,hint,0,null,0});
+            Log($"Menu opened with {menuKey}");
+        } catch(Exception ex) when(Recoverable(ex)){
+            Say("Menu unavailable: "+ex.GetBaseException().Message);
+        }
+    }
+
+    void QueueOutfit(int selected) {
+        pendingMenuAction=()=>{
+            slot=selected;
+            RunOutfitAction(false,false);
+        };
+    }
+
+    void RunMenuAction(object sender,EventArgs e) {
+        var action=pendingMenuAction;
+        pendingMenuAction=null;
+        action?.Invoke();
+    }
+    static void Log(string msg) {
+        try {
+            Directory.CreateDirectory(Root);
+            File.AppendAllText(Path.Combine(Root,"JohnLook.log"),DateTime.Now.ToString("s")+" "+msg+Environment.NewLine);
+        } catch { }
+    }
+    static bool Recoverable(Exception ex) => ex.GetBaseException().GetType().Name!="ScriptAbortedException";
+    static void Say(string msg) {
+        Log(msg);
+        try { RDR2.UI.Screen.DisplaySubtitle("JohnLook: "+msg); } catch(Exception ex) when(Recoverable(ex)) { }
+    }
+    static Type Mod(string name) => typeof(RDR2Coop.Mod.CoopScript).Assembly.GetType("RDR2Coop.Mod."+name,true);
+    static T Status<T>(string name,string prop) =>
+        (T)(Mod(name).GetProperty(prop,BindingFlags.Static|BindingFlags.Public)?.GetValue(null)
+            ?? throw new MissingMemberException(name,prop));
+    static Appearance Capture(int ped,bool trace=true) {
+        int n=PED._GET_NUM_COMPONENTS_IN_PED(ped);
+        if(n<5 || n>Appearance.MaxTags) throw new InvalidDataException("Unsupported piece count "+n);
+        var a=(Appearance)Mod("Looks").GetMethod("Capture",BindingFlags.Static|BindingFlags.Public)
+            .Invoke(null,new object[]{ped});
+        Profile.Check(a);
+        if(trace)Log($"read pieces={a.Tags.Count}/{n} ID={a.Signature():X8}");
+        if(a.Tags.Count!=n) throw new InvalidDataException("Partial capture "+a.Tags.Count+"/"+n);
+        return a;
+    }
+    static void Apply(int ped,Appearance a) {
+        Profile.Check(a);
+        if(PLAYER.PLAYER_PED_ID()!=ped || ENTITY.GET_ENTITY_MODEL(ped)!=Profile.John ||
+           !Status<bool>("SelfLook","Swapped")) throw new InvalidOperationException("Model changed");
+        Mod("Looks").GetMethod("Apply",BindingFlags.Static|BindingFlags.Public).Invoke(null,new object[]{ped,a});
+    }
+    static int RequireJohn(bool capture) {
+        int ped=PLAYER.PLAYER_PED_ID();
+        if(ped==0 || !ENTITY.DOES_ENTITY_EXIST(ped) || ENTITY.IS_ENTITY_DEAD(ped) ||
+           !PLAYER.IS_PLAYER_CONTROL_ON(PLAYER.PLAYER_ID()) || HUD.IS_PAUSE_MENU_ACTIVE() ||
+           !CAM.IS_GAMEPLAY_CAM_RENDERING() || CAM.IS_SCREEN_FADED_OUT() || CAM.IS_SCREEN_FADING_OUT() ||
+           PED.IS_PED_ON_MOUNT(ped) || PED.IS_PED_IN_ANY_VEHICLE(ped,false) ||
+           PED.IS_PED_SWIMMING(ped) || PED.IS_PED_RAGDOLL(ped) ||
+           Status<bool>("MissionProbe","InMissionScene") ||
+           (Status<bool>("Activities","Busy")&&!Status<bool>("MissionProbe","StoryMission")))
+             throw new InvalidOperationException("Poczekaj na koniec przerywnika lub aktywnosci i stan pieszo");
+        uint model=ENTITY.GET_ENTITY_MODEL(ped);
+        bool worn=Status<bool>("SelfLook","Swapped");
+        uint story=Status<uint>("SelfLook","RealStoryModel");
+        Log($"ped={ped} actual={model:X8} story={story:X8} swapped={worn}");
+        if(model!=Profile.John || (capture ? (worn || story!=Profile.John) : (!worn || story!=Profile.Arthur)))
+            throw new InvalidOperationException(capture ? "Wczytaj Johna z epilogu, Appear as puste" : "Arthur > Appear as > John Marston");
+        return ped;
+    }
+
+    // Preserve all non-facial tags including the shirt-matched torso and legs.
+    const uint Head=0x378AD10C;
+    static bool Face(uint c)=>c is Head or 0x864B03AE or 0xDE72533B or 0x96EDAE5C or 0xEA24B45E or 0xF87BA513
+        or 0x0EAF8BBE or 0xB6B63737 or 0x15D3C7F2 or 0xECC8B25A or 0xF8016BCA;
+    static bool ArthurHead(uint h)=>h is 0x5053A360 or 0x429A07ED or 0x7AB2781D or 0x47087FC1 or 0x5BECC55F;
+    static bool PlayerJohn(uint h)=>h is 0xC266C5FA or 0xF7202F6C or 0xDDEFD068 or 0x94013C8C or 0x634FFAEF or 0x371067B3 or 0x094325B8;
+    static bool AnyJohn(uint h)=>PlayerJohn(h)||h is 0x8A4F575C or 0x9892F3E3 or 0xCF7DE1B8 or 0xA5828DC2 or 0xCF62E176 or 0xA59F8DF0;
+    static readonly string FacePath=Path.Combine(Root,"Motherhood.face");
+    static readonly string NativeFacePath=Path.Combine(Root,"NativeJohn.face");
+    static uint Known(uint hash)=>hash switch {
+        // Player and camp John hair, facial hair, eyes and head parts from local JMRP 3.57.
+        0x9219553Bu or 0x805AB1BEu or 0x0E1F9971u or 0x21053F3Cu => 0x0EAF8BBEu,
+        0x161C132Bu or 0xDFCF2692u or 0xF1894A06u or 0x75E35604u or 0x5527027Au or 0x6765A6F7u => 0x15D3C7F2u,
+        0xC00E5857u or 0xD24FFCDAu or 0x9C68910Cu or 0xAEA33581u or 0x8BD0EFDDu or 0x1DBB139Bu => 0x15D3C7F2u,
+        0xA1839C4Eu or 0xB9535997u or 0xCB24FD3Au or 0x24F8B0E4u or 0x36BF5471u or 0x747BCFE9u => 0x15D3C7F2u,
+        0x457DAE59u or 0xFAECF949u or 0x4FB1A204u or 0x416D057Bu or 0x3316E8CFu or 0x3686EFAFu => 0x15D3C7F2u,
+        0x4A221719u or 0x786CF3AEu or 0x2DFE5ED2u or 0x5B3E3951u or 0x85D78D6Fu or 0xB0E20518u => 0x15D3C7F2u,
+        0xCAB138B6u or 0xF2010761u or 0x0CB83CCFu or 0xD674D049u or 0xE8E27524u or 0x33AB0AB4u => 0x15D3C7F2u,
+        0x7AB67540u => 0x15D3C7F2u,
+        0x8A4F575Cu or 0x9892F3E3u or 0xCF7DE1B8u or 0xA5828DC2u or 0xCF62E176u or 0xA59F8DF0u => 0x378AD10Cu,
+        0xC266C5FAu or 0xF7202F6Cu or 0xDDEFD068u or 0x94013C8Cu or 0x634FFAEFu or 0x371067B3u => 0x378AD10Cu,
+        0x094325B8u or 0x5053A360u or 0x429A07EDu or 0x7AB2781Du or 0x47087FC1u or 0x5BECC55Fu => 0x378AD10Cu,
+        0x47D46AE9u or 0xDF04AF3Eu or 0xEADAC6EAu or 0xFBE7E904u or 0x0F448FC1u or 0x30E2D2FDu => 0x864B03AEu,
+        0x404C71D0u or 0xC50A280Eu or 0xBF56FB99u or 0x4B775730u or 0x9DC1596Du or 0xD2D3C391u => 0x864B03AEu,
+        0x258FB902u or 0x17E61DAFu or 0x5B8F4DECu or 0xFDDE92B0u or 0xA767BC3Bu or 0x92129191u => 0x864B03AEu,
+        0x41A317BFu or 0x4F43B300u or 0x5D826117u or 0x52444A9Bu or 0xA4BD49ACu or 0x48F3921Eu => 0x864B03AEu,
+        0x8A4ACD77u or 0x6C0190E5u or 0x745DF48Au or 0x61CDCF6Au or 0x1E6A5034u or 0x8ED6B103u => 0x864B03AEu,
+        0x5C7E2D49u or 0xB13FD6CFu or 0xF6515F2Au or 0x69354550u or 0x1DDCA498u or 0x2B9E401Bu => 0x864B03AEu,
+        0x16279C38u or 0x277E3EE5u or 0xE48E298Au or 0xFAEE564Au or 0x8ACE5519u or 0xC478C861u => 0x864B03AEu,
+        0xC850A760u or 0xD4B24023u or 0xECE5DE45u or 0xFB2F7AD8u or 0x95F07D8Fu or 0x9F4F9049u => 0x864B03AEu,
+        0x6FE297ADu or 0x821DBC23u or 0x68028803u or 0x273F067Du or 0x16959C1Cu or 0x1A48A382u => 0x864B03AEu,
+        0x954FCB4Au or 0x7B1696D8u or 0x0E716D7Du or 0xFCBACA10u or 0xD6103822u or 0xC4C5158Cu => 0x864B03AEu,
+        0x356DB804u or 0xDF308B8Bu or 0x4FE20948u or 0xC6FFF79Eu or 0xD6AE6AF2u or 0xE5ED53A8u => 0x864B03AEu,
+        0xF5EA0060u or 0x0848A51Du or 0x54409754u or 0xEC3B4747u or 0xF1EDE32Du or 0x0396867Eu => 0x864B03AEu,
+        0x16D6381Cu or 0x6A9E5FABu or 0x92D15AB2u or 0xEA0C8927u or 0x82D9429Eu or 0xB418251Bu => 0x864B03AEu,
+        0x9B64E6E9u or 0xA9BD0399u or 0x295D149Au or 0x1B9DF90Cu or 0xB2C38D3Au or 0x1D0661BEu => 0x864B03AEu,
+        0x1476A9EEu or 0x26164D2Du or 0x4499E096u or 0xD6678433u or 0x1A1EE52Au or 0x0BCCC886u => 0x864B03AEu,
+        0x64C26AA7u or 0x76A80E72u or 0x6CE5D744u or 0x7B2073B9u or 0x127BCBE6u or 0x68C4F877u => 0x864B03AEu,
+        0x0554EB04u or 0xAF95BF87u or 0x69B04BA3u or 0x5B71AF26u or 0xC500C68Du or 0x17736B71u => 0x864B03AEu,
+        0x2130ED5Eu or 0x0FFA4AF1u or 0x7C6A4662u or 0xAA3521F7u or 0xACAA5D19u or 0x30DA6577u => 0x864B03AEu,
+        0x3D2FB519u or 0xF363A182u or 0x69DB2623u or 0x582582B8u or 0x2E56A60Eu or 0x27FF9960u => 0x864B03AEu,
+        0x26D0AF2Au or 0x15380BF9u or 0xCB31AB44u or 0x18DF46A2u or 0x917A2C47u or 0xA1E4CD20u => 0x864B03AEu,
+        0xD40EEE6Eu or 0xC12848A1u or 0x9C574161u or 0x91F22C97u or 0x37C97416u or 0x5C74BD70u => 0x864B03AEu,
+        0xC6060573u or 0x845023DFu or 0x47789999u => 0x96EDAE5Cu,
+        0xF8192CD7u or 0xE7528B4Au or 0xF5E82889u or 0x1C9975EBu or 0x0D7DD7B4u or 0x3B1CB2E1u => 0xB6B63737u,
+        0x2F999BDBu or 0x54EAE67Du or 0xAB86A00Fu or 0xA772BE09u or 0xB5CC5ABCu or 0xE8DCC0E0u => 0xB6B63737u,
+        0x072BFD7Eu or 0xCC09873Au or 0xDA902447u or 0x3196524Eu or 0x500D8F3Cu or 0x58AA9CBEu => 0xB6B63737u,
+        0xF1610869u or 0x038EACC4u or 0x4E9442CEu or 0x5FE6E573u or 0x4CC6BF33u or 0x970953B7u => 0xB6B63737u,
+        0xA14D683Fu or 0x73928CCAu or 0x93DAB7E2u or 0x98B24B36u or 0xA5D4657Au or 0x341501FDu => 0xB6B63737u,
+        0x6A156DF9u or 0xF7B5093Au or 0x059324F6u or 0x1318C001u or 0xC0F51BB3u or 0x8CD4B4DBu => 0xB6B63737u,
+        0xB5D96305u => 0xDE72533Bu,
+        0x7AD759DBu or 0xC715066Du or 0x3624490Bu => 0xEA24B45Eu,
+        0x49A6F9CBu or 0x7DEA6251u or 0x103C06F6u or 0x683636E9u or 0x727E4B79u or 0xCAE17C06u => 0xECC8B25Au,
+        0x55019080u or 0x8E9B837Bu or 0xB24AC789u or 0xE0E37AD6u or 0xCEBA5684u or 0x75092313u => 0xECC8B25Au,
+        0x71D71CAFu or 0x77B9A880u or 0x6626855Au or 0x2C6991E1u or 0x9C7CF206u or 0xE3F38496u => 0xECC8B25Au,
+        0x98638022u or 0x1EA38CA4u or 0x0C61E821u or 0xFD884A6Eu or 0xE43F17DCu or 0x61099173u => 0xECC8B25Au,
+        0x235294F6u or 0x687A0AA9u or 0x7A38AE26u or 0xF6B5A71Eu or 0x2093FADAu or 0xB1659C7Fu => 0xECC8B25Au,
+        0xBD1EB3F1u or 0x09744C77u or 0x134B6025u or 0x4F9257CEu or 0x1E00D578u or 0xFFAF917Du => 0xECC8B25Au,
+        0x0D62ACE3u or 0xB64EFE81u or 0x88A7A333u or 0xD2E3B7AAu or 0xC5299C36u or 0x6003D1E8u => 0xECC8B25Au,
+        0x51C6356Du or 0x2E975E70u or 0xCBFA1280u or 0x52581F3Au or 0x7C2A72DEu or 0x6DCDD625u => 0xECC8B25Au,
+        0x07B609F7u or 0x89618D4Cu or 0x35ED72B1u or 0x1616C5A8u => 0xECC8B25Au,
+        0xC06C8A05u or 0x2E2B6581u or 0x1AB6BE98u or 0xDC004130u or 0xE4912ED2u or 0x22BDB435u => 0xF87BA513u,
+        _=>0
+    };
+    static uint[] Cats(int ped,Appearance a){
+        if(PED._GET_NUM_COMPONENTS_IN_PED(ped)!=a.Tags.Count)throw new InvalidDataException("Model in transition");
+        var c=new uint[a.Tags.Count];
+        // The game's category list and Looks.Capture can enumerate in different orders.
+        // Resolve by drawable, preserving unrecognised clothes and body components.
+        for(int i=0;i<c.Length;i++)c[i]=Known(a.Tags[i].Drawable);
+        return c;
+    }
+    static uint HeadOf(Appearance a,uint[] cats){
+        uint h=0;
+        for(int i=0;i<cats.Length;i++) if(cats[i]==Head){if(h!=0)return 0;h=a.Tags[i].Drawable;}
+        return h;
+    }
+    static Appearance Pick(Appearance a,uint[] cats,bool face) {
+        var b=new Appearance{Model=Profile.John,Tags=new()};
+        for(int i=0;i<cats.Length;i++)if(Face(cats[i])==face)b.Tags.Add(a.Tags[i]);
+        Profile.Check(b);
+        return b;
+    }
+    static Appearance Merge(Appearance a,uint[] cats,Appearance face) {
+        Profile.Check(a); Profile.Check(face);
+        if(cats.Length!=a.Tags.Count||face.Tags.Count>16||face.Tags.FindAll(t=>PlayerJohn(t.Drawable)).Count!=1)
+            throw new InvalidDataException("Bledny wzorzec twarzy");
+        var b=Pick(a,cats,false);
+        b.Tags.AddRange(face.Tags);
+        Profile.Check(b); return b;
+    }
+    static bool SameTag(MetaTag a,MetaTag b)=>a.Drawable==b.Drawable&&a.Albedo==b.Albedo&&a.Normal==b.Normal&&
+        a.Material==b.Material&&a.Palette==b.Palette&&a.Tint0==b.Tint0&&a.Tint1==b.Tint1&&a.Tint2==b.Tint2;
+    static bool SameAppearance(Appearance a,Appearance b){
+        if(a.Model!=b.Model||a.Tags.Count!=b.Tags.Count)return false;
+        var used=new bool[b.Tags.Count];
+        foreach(var tag in a.Tags){
+            int i=0;
+            while(i<used.Length && (used[i]||!SameTag(tag,b.Tags[i])))i++;
+            if(i==used.Length)return false;
+            used[i]=true;
+        }
+        return true;
+    }
+    // Co-op hashes each piece individually and sums them. RDR2 reorders pieces after Apply.
+    static uint Fingerprint(Appearance a)=>a.Signature();
+    static bool FaceMatches(Appearance current,uint[] cats,Appearance expected) {
+        if(cats.Length!=current.Tags.Count)return false;
+        int faceCount=0;for(int i=0;i<cats.Length;i++)if(Face(cats[i]))faceCount++;
+        if(faceCount!=expected.Tags.Count)return false;
+        var used=new bool[cats.Length];
+        foreach(var tag in expected.Tags){
+            bool found=false;
+            for(int i=0;i<cats.Length;i++)if(!used[i]&&Face(cats[i])&&SameTag(current.Tags[i],tag)){used[i]=true;found=true;break;}
+            if(!found)return false;
+        }
+        return true;
+    }
+    bool auto=true, hybridVerify;
+    uint candidate, blocked;
+    int candidatePed, blockPed;
+    long scanAfter;
+    string hybridBackup;
+    static int SafePed(){
+        int p=PLAYER.PLAYER_PED_ID();
+        if(p==0 || !ENTITY.DOES_ENTITY_EXIST(p) || ENTITY.IS_ENTITY_DEAD(p) ||
+           !PLAYER.IS_PLAYER_CONTROL_ON(PLAYER.PLAYER_ID()) || HUD.IS_PAUSE_MENU_ACTIVE() ||
+           !CAM.IS_GAMEPLAY_CAM_RENDERING() || CAM.IS_SCREEN_FADED_OUT() || CAM.IS_SCREEN_FADING_OUT() ||
+           PED.IS_PED_ON_MOUNT(p) || PED.IS_PED_IN_ANY_VEHICLE(p,false) || PED.IS_PED_SWIMMING(p) || PED.IS_PED_RAGDOLL(p) ||
+           ENTITY.GET_ENTITY_MODEL(p)!=Profile.John || !Status<bool>("SelfLook","Swapped") ||
+           Status<uint>("SelfLook","RealStoryModel")!=Profile.Arthur ||
+           Status<bool>("MissionProbe","InMissionScene") ||
+           (Status<bool>("Activities","Busy")&&!Status<bool>("MissionProbe","StoryMission")))return 0;
+        return p;
+    }
+    void AutoTick(object sender,EventArgs e){
+        long now=Environment.TickCount64;
+        if(!auto || now<scanAfter || verifyAt!=0 || now-lastAction<2200)return;
+        scanAfter=now+800;
+        try{
+            int ped=SafePed();
+            if(ped==0){candidate=0;return;}
+            var a=Capture(ped,false);
+            var sig=Fingerprint(a);
+            if(sig==blocked && ped==blockPed)return;
+            if(candidate!=sig || candidatePed!=ped){candidate=sig;candidatePed=ped;return;}
+            // One stable read per change, with no tag writes while shopping.
+            var cats=Cats(ped,a);
+            uint head=HeadOf(a,cats);
+            blocked=sig;blockPed=ped;
+            if(!ArthurHead(head)&&!AnyJohn(head)){Log($"Auto wait unknown head={head:X8}");return;}
+            var face=ReadOrCaptureNativeFace(ped,a,cats);
+            if(FaceMatches(a,cats,face))return;
+            Log($"Auto facial mismatch head={head:X8} mission={Status<bool>("MissionProbe","StoryMission")}");
+            Fix(ped,a,cats,false);
+        }catch(Exception ex) when(Recoverable(ex)){
+            scanAfter=now+4500;candidate=0;
+            Log("Auto wait "+ex.GetBaseException().Message);
+        }
+    }
+    // First-run fallback: a stable PLAYER_THREE with a recognised player-John head can provide its own preset.
+    // Preserve user customisation from Motherhood and refuse NPC/Arthur pieces on this player wardrobe.
+    static Appearance ReadOrCaptureNativeFace(int ped,Appearance current,uint[] cats) {
+        if(File.Exists(FacePath))return Profile.Read(FacePath);
+        if(File.Exists(NativeFacePath))return Profile.Read(NativeFacePath);
+        if(!PlayerJohn(HeadOf(current,cats)))
+            throw new InvalidOperationException("Potrzebny stabilny PLAYER_THREE z glowa Johna. Wybierz natywny stroj Appear as.");
+        if(SafePed()!=ped || !SameAppearance(Capture(ped,false),current))
+            throw new InvalidOperationException("Poczekaj na stabilny wyglad Johna");
+        var face=Pick(current,cats,true);
+        if(face.Tags.Count>16 || face.Tags.FindAll(t=>PlayerJohn(t.Drawable)).Count!=1)
+            throw new InvalidDataException("Niepelny wyglad PLAYER_THREE");
+        Directory.CreateDirectory(Root);
+        Profile.Save(NativeFacePath,face);
+        Log($"Captured appearance from PLAYER_THREE without a story save, face ID={face.Signature():X8}");
+        return face;
+    }
+    void Fix(int p,Appearance original,uint[] cats,bool force){
+        uint head=HeadOf(original,cats);
+        if(!ArthurHead(head) && !AnyJohn(head))throw new InvalidOperationException("Nieznany model glowy");
+        var face=ReadOrCaptureNativeFace(p,original,cats);
+        var target=Merge(original,cats,face);
+        if(FaceMatches(original,cats,face)){if(force)Say("Twarz juz zalozona");return;}
+        if(SafePed()!=p || !SameAppearance(Capture(p,false),original))throw new InvalidOperationException("Poczekaj na stabilny stroj");
+        string path=Path.Combine(Root,"wardrobe-"+Guid.NewGuid().ToString("N")+".look");
+        Profile.Save(path,original);
+        Log($"WARDROBE head={head:X8} from={original.Signature():X8} clothes={target.Tags.Count-face.Tags.Count} face={face.Tags.Count} target={target.Signature():X8} backup={Path.GetFileName(path)}");
+        for(int i=0;i<cats.Length;i++)Log($"TAG {i} {original.Tags[i].Drawable:X8} {cats[i]:X8} {(Face(cats[i])?"face":"keep")}");
+        try{Apply(p,target);}catch(Exception err) when(Recoverable(err)){
+            auto=false;Apply(p,original);throw;
+        }
+        if(undo==null||undoPed!=p){undo=path;undoPed=p;}
+        hybridVerify=true;hybridBackup=path;
+        verifyAt=Environment.TickCount64+1400;verifyLook=target;verifySig=Fingerprint(target);verifyPed=p;
+        lastAction=Environment.TickCount64;
+        Say("Twarz Johna + wybrane ubrania");
+    }
+    void Special(bool next){
+        if(!next){
+            auto=!auto;blocked=candidate=0;
+            Say("Auto John "+(auto?"ON":"OFF"));return;
+        }
+        try{
+            if(verifyAt!=0||Environment.TickCount64-lastAction<1900)return;
+            int p=RequireJohn(false);var a=Capture(p);
+            Fix(p,a,Cats(p,a),true);
+        }catch(Exception ex) when(Recoverable(ex)){Say(ex.GetBaseException().Message);}
+    }
+
+    void Down(object sender,KeyEventArgs e) {
+        if(e.KeyCode==menuKey && !e.Control && !e.Shift && !e.Alt){
+            if(!menuHeld){
+                menuHeld=true;
+                OpenMenu();
+            }
+            return;
+        }
+        if(e.Control && !e.Alt) {
+            if(e.KeyCode==Keys.PageDown) {
+                if(!advanceHeld) { advanceHeld=true; if(e.Shift) Special(true);else NextSlot(1); }
+                return;
+            }
+            if(e.KeyCode==Keys.PageUp) {
+                if(!backHeld) { backHeld=true; if(e.Shift) Special(false);else NextSlot(-1); }
+                return;
+            }
+        }
+        if(e.KeyCode!=Keys.F8 || held || e.Alt || (!e.Control && !e.Shift)) return;
+        held=true;
+        RunOutfitAction(e.Control && !e.Shift,e.Control && e.Shift);
+    }
+
+    void RunOutfitAction(bool capture,bool revert) {
+        long now=Environment.TickCount64;
+        if(now-lastAction<1900) return;
+        lastAction=now;
+        try {
+            Directory.CreateDirectory(Root);
+            Log($"Outfit action slot={slot} capture={capture} revert={revert}");
+            bool coopSave=capture&&Status<bool>("SelfLook","Swapped");
+            int ped=RequireJohn(capture&&!coopSave);
+            var original=Capture(ped);
+            if(capture) {
+                if(coopSave){
+                    if(slot<3)throw new InvalidOperationException("W koop zapisuj tylko w slotach 3-5");
+                    if(!AnyJohn(HeadOf(original,Cats(ped,original))))throw new InvalidOperationException("Najpierw przywroc twarz Johna");
+                }
+                Profile.Save(LookPath,original);
+                if(slot==1&&!coopSave){
+                    var cats=Cats(ped,original);
+                    if(PlayerJohn(HeadOf(original,cats)))Profile.Save(FacePath,Pick(original,cats,true));
+                }
+                Say($"Zapisano stroj {slot}/5, czesci {original.Tags.Count}, ID {original.Signature():X8}");
+                return;
+            }
+            if(revert && (undo==null || undoPed!=ped)) throw new InvalidOperationException("Brak kopii dla tej postaci");
+            if(!revert && !File.Exists(LookPath)) throw new InvalidOperationException($"Stroj {slot}/5 pusty. Najpierw zapisz Ctrl+F8");
+            var target=Profile.Read(revert?undo:LookPath);
+            if(SameAppearance(target,original)) { Say("Ten wyglad jest juz aktywny"); return; }
+            var backup=Path.Combine(Root,"before-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+"-"+Guid.NewGuid().ToString("N")+".look");
+            Profile.Save(backup,original);
+            Log("Backup "+Path.GetFileName(backup)+" ID "+original.Signature().ToString("X8"));
+            bool newUndo=!revert && (undo==null || undoPed!=ped);
+            try { Apply(ped,target); }
+            catch(Exception ex) when(Recoverable(ex)) {
+                Log("Apply error "+ex);
+                try { Apply(ped,original); Log("Reapplied previous pieces"); } catch(Exception failure) when(Recoverable(failure)) { if(newUndo){undo=backup;undoPed=ped;} Log("Rollback error "+failure); }
+                throw;
+            }
+            if(revert){undo=null;blocked=Fingerprint(target);blockPed=ped;}
+            else if(newUndo){undo=backup;undoPed=ped;}
+            hybridVerify=false;
+            verifyAt=Environment.TickCount64+1400;
+            verifyPed=ped;
+            verifyLook=target;verifySig=Fingerprint(target);
+            Say((revert?"Przywrocono":$"Stroj {slot}/5 zastosowany")+" ID "+verifySig.ToString("X8"));
+        } catch(Exception ex) when(Recoverable(ex)) { Log("Refused/error "+ex); Say(ex.GetBaseException().Message); }
+    }
+    void Verify(object sender,EventArgs e) {
+        if(verifyAt==0 || Environment.TickCount64<verifyAt) return;
+        verifyAt=0;
+        try {
+            if(RequireJohn(false)!=verifyPed) { Log("Verification skipped, new ped");return; }
+            var a=Capture(verifyPed);
+            var actual=Fingerprint(a);
+            bool ok=actual==verifySig&&SameAppearance(a,(Appearance)verifyLook);
+            Log($"VERIFY {(ok?"MATCH":"DIFFERENT")} expected={verifySig:X8} got={actual:X8} pieces={a.Tags.Count}");
+            if(hybridVerify){
+                hybridVerify=false;
+                if(!ok){
+                    var safe=Profile.Read(hybridBackup);
+                    // Do not replace a later outfit change with a stale snapshot.
+                    if(a.Tags.Count<safe.Tags.Count-6 && SafePed()==verifyPed){
+                        auto=false;Apply(verifyPed,safe);
+                        Say("Auto OFF. Przywrocono poprzedni stroj");
+                    }else{
+                        // Skip this result to avoid repeatedly applying the same outfit.
+                        // A new mission or wardrobe change can still trigger a repair.
+                        blocked=actual;blockPed=verifyPed;candidate=0;
+                        Log("Auto waiting for next change; outfit changed during verification");
+                    }
+                }else{blocked=verifySig;blockPed=verifyPed;}
+            } else if(!ok) Say("Roznice w wygladzie. Sprawdz postac i log.");
+        } catch(Exception ex) when(Recoverable(ex)) { Log("Verification skipped "+ex); }
+    }
+}
+}
+
