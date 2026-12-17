@@ -1,4 +1,4 @@
-# JohnLook 1.5.6 Preview
+# JohnLook 1.5.7 Preview (work in progress)
 
 JohnLook is a Red Dead Redemption 2 Story Mode add-on for [RDR2 Co-op](https://github.com/BigCheeseThe3st/rdr2-coop). It gives playable John an outfit menu and restores his saved face, hair, and beard when the game changes his appearance.
 
@@ -14,9 +14,19 @@ For a manual install, back up any existing DLL and copy `JohnLook.dll` to `<RDR2
 
 Start with a playable John outfit from **Appear as**. JohnLook can capture a stable playable John's head. Some native outfits have a different head and may require a first template. To prepare it, load your own playable John save after *Motherhood* with **Appear as** cleared, adjust hair or beard at a barber, and use **Ctrl+F8** on slot 1 to capture that look. Return to the Arthur save and select John in Co-op. **Ctrl+Page Up/Down** selects a slot and **Shift+F8** wears it. Slots 3–5 can be used to capture outfits in a Co-op room. To uninstall manually, remove this DLL and restore the one you had before.
 
+## Hair and beard styles
+
+The menu has three hair and beard styles. Set John's look (for example at a barber on your own John save), choose **Save current hair & beard to style N**, and later **Use hair & beard style N** on any outfit. Styles keep the current clothes. **Default hair & beard** returns to the story template. A `Start.face` file in the JohnLook folder becomes the active style once on first run; clothes are not changed.
+
+## 1.5.7 changes
+
+- The menu stays open after a choice and closes with **B** or **Esc**.
+- Wearing a saved outfit applies the active face, hair and beard in the same step, so outfits saved with another head or hair no longer show it for several seconds.
+- Automatic repair checks twice as often after native outfit changes.
+
 ## Tested and open
 
-Built against Co-op 0.9.2 API assemblies and smoke-tested in a local room with the beta.8-based TempoMenu preview in DUET. Scroll Lock opened the menu and the face recovered after changing an outfit from horseback. One outfit briefly displayed hair resembling Arthur's. Selecting an outfit closes this preview's menu. A first startup failed with `0xc0000005`; the repeat passed, and the faulting module was unavailable. Clean installation on an unmodified Co-op setup and a two-player test of this exact build are open.
+1.5.6 was smoke-tested in a local room with the beta.8-based TempoMenu preview in DUET. 1.5.7 builds against the DUET 5 Co-op assemblies and passes `tests\Run-DryTest.ps1` on local outfit files (13 checks). It has not run in the game yet. A first startup failure with `0xc0000005` is tracked separately. Clean installation on an unmodified Co-op setup and a two-player test are open.
 
 ## Source
 

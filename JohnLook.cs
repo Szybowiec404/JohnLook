@@ -1,4 +1,4 @@
-// JohnLook for RDR2 Co-op 0.9.2. Local John appearance repair, including during story missions.
+// JohnLook for RDR2 Co-op 0.9.3. Local John appearance repair, including during story missions.
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -94,7 +94,20 @@ public sealed class JohnLook : Script {
         Tick+=Verify;
         Tick+=RunMenuAction;
         Tick+=AutoTick;
-        Log($"JohnLook 1.5.6 menu preview / menu={menuKey} / Ctrl+PageDown or Ctrl+PageUp / Ctrl+F8 capture, Shift+F8 apply, Ctrl+Shift+F8 undo");
+        Log($"JohnLook 1.5.7 preview / menu={menuKey} / Ctrl+PageDown or Ctrl+PageUp / Ctrl+F8 capture, Shift+F8 apply, Ctrl+Shift+F8 undo");
+        FirstRunStyle();
+    }
+    // A shipped or user-made Start.face becomes the active hair and beard style once; clothes are never touched here.
+    static void FirstRunStyle() {
+        string done=Path.Combine(Root,"style-start.done");
+        try {
+            if(File.Exists(done) || File.Exists(StylePath) || !File.Exists(StartFacePath)) return;
+            var start=Profile.Read(StartFacePath);
+            CheckFace(start);
+            Profile.Save(StylePath,start);
+            File.WriteAllText(done,DateTime.Now.ToString("s"));
+            Log($"First run: start style ID={start.Signature():X8}");
+        } catch(Exception ex) when(Recoverable(ex)) { Log("Start style skipped: "+ex.GetBaseException().Message); }
     }
     static Keys ReadMenuKey() {
         string path=Path.Combine(Root,"JohnLook.ini");
@@ -129,7 +142,11 @@ public sealed class JohnLook : Script {
         return Keys.Scroll;
     }
 
-    void OpenMenu() {
+    // Co-op's PickList closes before running a row; JohnLook reopens on the same row until B/Esc.
+    int reopenRow=-1, styleSlot=1;
+    Action Keep(int row,Action act)=>()=>{reopenRow=row;act();};
+
+    void OpenMenu(int start=0) {
         try {
             string blockedBy=null;
             if(HUD.IS_PAUSE_MENU_ACTIVE())blockedBy="pause menu";
@@ -146,22 +163,31 @@ public sealed class JohnLook : Script {
                 return;
             }
             var rows=new List<(string,Action)>();
+            void Add(string label,Action act){int row=rows.Count;rows.Add((label,Keep(row,act)));}
             for(int i=1;i<=5;i++){
                 int selected=i;
                 string path=Path.Combine(Root,i==1?"John.look":$"John-{i}.look");
                 string active=i==slot?" (selected)":"";
-                if(File.Exists(path)) rows.Add(($"Wear outfit {i}{active}",()=>QueueOutfit(selected)));
-                else rows.Add(($"Outfit {i}{active} is empty",()=>slot=selected));
+                if(File.Exists(path)) Add($"Wear outfit {i}{active}",()=>QueueOutfit(selected));
+                else Add($"Outfit {i}{active} is empty",()=>slot=selected);
             }
-            rows.Add(($"Save current outfit to slot {slot}",()=>pendingMenuAction=()=>RunOutfitAction(true,false)));
-            rows.Add(("Undo outfit change",()=>pendingMenuAction=()=>RunOutfitAction(false,true)));
-            rows.Add(("Restore John's face",()=>pendingMenuAction=()=>Special(true)));
-            rows.Add(($"Automatic face repair: {(auto?"On":"Off")}",()=>pendingMenuAction=()=>Special(false)));
+            Add($"Save current outfit to slot {slot}",()=>pendingMenuAction=()=>RunOutfitAction(true,false));
+            Add("Undo outfit change",()=>pendingMenuAction=()=>RunOutfitAction(false,true));
+            Add("Restore John's face",()=>pendingMenuAction=()=>Special(true));
+            Add($"Automatic face repair: {(auto?"On":"Off")}",()=>pendingMenuAction=()=>Special(false));
+            for(int i=1;i<=3;i++){
+                int s=i;
+                string mark=s==styleSlot?" (selected)":"";
+                if(File.Exists(StyleSlotPath(s))) Add($"Use hair & beard style {s}{mark}",()=>pendingMenuAction=()=>UseStyle(s));
+                else Add($"Hair & beard style {s}{mark} is empty",()=>styleSlot=s);
+            }
+            Add($"Save current hair & beard to style {styleSlot}",()=>pendingMenuAction=()=>SaveStyle(styleSlot));
+            Add("Default hair & beard (story template)",()=>pendingMenuAction=ClearStyle);
             string hint=SafePed()!=0
-                ?"Slots 1 and 2 are protected while playing co-op."
+                ?"Slots 1 and 2 are protected while playing co-op. B/Esc closes."
                 :"Use Appear as: John Marston and stand on foot to wear an outfit.";
             pick.GetMethod("Open",BindingFlags.Public|BindingFlags.Static).Invoke(null,
-                new object[]{"JohnLook",rows,null,hint,0,null,0});
+                new object[]{"JohnLook",rows,(Action)(()=>reopenRow=-1),hint,0,null,Math.Max(0,Math.Min(start,rows.Count-1))});
             Log($"Menu opened with {menuKey}");
         } catch(Exception ex) when(Recoverable(ex)){
             Say("Menu unavailable: "+ex.GetBaseException().Message);
@@ -179,6 +205,13 @@ public sealed class JohnLook : Script {
         var action=pendingMenuAction;
         pendingMenuAction=null;
         action?.Invoke();
+        if(reopenRow<0)return;
+        int row=reopenRow;
+        reopenRow=-1;
+        try {
+            if((bool)Mod("PickList").GetProperty("IsOpen").GetValue(null))return;
+        } catch(Exception ex) when(Recoverable(ex)) { Log("Menu reopen check: "+ex.GetBaseException().Message); return; }
+        OpenMenu(row);
     }
     static void Log(string msg) {
         try {
@@ -239,6 +272,25 @@ public sealed class JohnLook : Script {
     static bool AnyJohn(uint h)=>PlayerJohn(h)||h is 0x8A4F575C or 0x9892F3E3 or 0xCF7DE1B8 or 0xA5828DC2 or 0xCF62E176 or 0xA59F8DF0;
     static readonly string FacePath=Path.Combine(Root,"Motherhood.face");
     static readonly string NativeFacePath=Path.Combine(Root,"NativeJohn.face");
+    static readonly string StylePath=Path.Combine(Root,"Style.face");
+    static readonly string StartFacePath=Path.Combine(Root,"Start.face");
+    static string StyleSlotPath(int s)=>Path.Combine(Root,$"Style-{s}.face");
+    static void CheckFace(Appearance face){
+        Profile.Check(face);
+        if(face.Tags.Count>16 || face.Tags.FindAll(t=>PlayerJohn(t.Drawable)).Count!=1)
+            throw new InvalidDataException("Bledny wzorzec twarzy");
+        foreach(var t in face.Tags) if(!Face(Known(t.Drawable))) throw new InvalidDataException("Wzorzec zawiera ubranie");
+    }
+    static bool TryStoredFace(out Appearance face){
+        foreach(var p in new[]{StylePath,FacePath,NativeFacePath}) if(File.Exists(p)) { face=Profile.Read(p); return true; }
+        face=default; return false;
+    }
+    // Stored outfits may carry an NPC head or other hair; give them the active face in the same Apply.
+    static Appearance WithFace(Appearance outfit,Appearance face){
+        var cats=new uint[outfit.Tags.Count];
+        for(int i=0;i<cats.Length;i++)cats[i]=Known(outfit.Tags[i].Drawable);
+        return Merge(outfit,cats,face);
+    }
     static uint Known(uint hash)=>hash switch {
         // Player and camp John hair, facial hair, eyes and head parts from local JMRP 3.57.
         0x9219553Bu or 0x805AB1BEu or 0x0E1F9971u or 0x21053F3Cu => 0x0EAF8BBEu,
@@ -368,7 +420,7 @@ public sealed class JohnLook : Script {
     void AutoTick(object sender,EventArgs e){
         long now=Environment.TickCount64;
         if(!auto || now<scanAfter || verifyAt!=0 || now-lastAction<2200)return;
-        scanAfter=now+800;
+        scanAfter=now+500;
         try{
             int ped=SafePed();
             if(ped==0){candidate=0;return;}
@@ -393,8 +445,7 @@ public sealed class JohnLook : Script {
     // First-run fallback: a stable PLAYER_THREE with a recognised player-John head can provide its own preset.
     // Preserve user customisation from Motherhood and refuse NPC/Arthur pieces on this player wardrobe.
     static Appearance ReadOrCaptureNativeFace(int ped,Appearance current,uint[] cats) {
-        if(File.Exists(FacePath))return Profile.Read(FacePath);
-        if(File.Exists(NativeFacePath))return Profile.Read(NativeFacePath);
+        if(TryStoredFace(out var stored))return stored;
         if(!PlayerJohn(HeadOf(current,cats)))
             throw new InvalidOperationException("Potrzebny stabilny PLAYER_THREE z glowa Johna. Wybierz natywny stroj Appear as.");
         if(SafePed()!=ped || !SameAppearance(Capture(ped,false),current))
@@ -426,6 +477,40 @@ public sealed class JohnLook : Script {
         verifyAt=Environment.TickCount64+1400;verifyLook=target;verifySig=Fingerprint(target);verifyPed=p;
         lastAction=Environment.TickCount64;
         Say("Twarz Johna + wybrane ubrania");
+    }
+    void SaveStyle(int s){
+        try{
+            int p=RequireJohn(false);var a=Capture(p);var cats=Cats(p,a);
+            if(!PlayerJohn(HeadOf(a,cats)))throw new InvalidOperationException("Najpierw przywroc twarz Johna");
+            var face=Pick(a,cats,true);
+            CheckFace(face);
+            Profile.Save(StyleSlotPath(s),face);
+            styleSlot=s;
+            Say($"Zapisano styl wlosow i zarostu {s}, ID {face.Signature():X8}");
+        }catch(Exception ex) when(Recoverable(ex)){Say(ex.GetBaseException().Message);}
+    }
+    void UseStyle(int s){
+        try{
+            var face=Profile.Read(StyleSlotPath(s));
+            CheckFace(face);
+            Profile.Save(StylePath,face);
+            styleSlot=s;
+            Log($"Style {s} active ID={face.Signature():X8}");
+            ApplyActiveFace();
+        }catch(Exception ex) when(Recoverable(ex)){Say(ex.GetBaseException().Message);}
+    }
+    void ClearStyle(){
+        try{
+            if(File.Exists(StylePath))File.Move(StylePath,StylePath+"."+DateTime.Now.ToString("yyyyMMdd-HHmmss")+".bak");
+            Log("Style cleared, story template active");
+            ApplyActiveFace();
+        }catch(Exception ex) when(Recoverable(ex)){Say(ex.GetBaseException().Message);}
+    }
+    void ApplyActiveFace(){
+        if(verifyAt!=0){Say("Poczekaj na koniec poprzedniej zmiany");return;}
+        int p=RequireJohn(false);var a=Capture(p);
+        blocked=candidate=0;
+        Fix(p,a,Cats(p,a),true);
     }
     void Special(bool next){
         if(!next){
@@ -464,7 +549,7 @@ public sealed class JohnLook : Script {
 
     void RunOutfitAction(bool capture,bool revert) {
         long now=Environment.TickCount64;
-        if(now-lastAction<1900) return;
+        if(now-lastAction<1900) { Say("Poczekaj chwile po poprzedniej zmianie"); return; }
         lastAction=now;
         try {
             Directory.CreateDirectory(Root);
@@ -488,6 +573,11 @@ public sealed class JohnLook : Script {
             if(revert && (undo==null || undoPed!=ped)) throw new InvalidOperationException("Brak kopii dla tej postaci");
             if(!revert && !File.Exists(LookPath)) throw new InvalidOperationException($"Stroj {slot}/5 pusty. Najpierw zapisz Ctrl+F8");
             var target=Profile.Read(revert?undo:LookPath);
+            if(!revert){
+                try {
+                    if(TryStoredFace(out var face)){target=WithFace(target,face);Log($"Outfit {slot} with face ID={face.Signature():X8}");}
+                } catch(Exception ex) when(Recoverable(ex)) { Log("Outfit face merge skipped: "+ex.GetBaseException().Message); }
+            }
             if(SameAppearance(target,original)) { Say("Ten wyglad jest juz aktywny"); return; }
             var backup=Path.Combine(Root,"before-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+"-"+Guid.NewGuid().ToString("N")+".look");
             Profile.Save(backup,original);
