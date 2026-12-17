@@ -18,6 +18,7 @@ static class DryTest {
         Func<Appearance,Appearance,bool> same=(a,b)=>(bool)jl.GetMethod("SameAppearance",S).Invoke(null,new object[]{a,b});
         Action<Appearance> checkFace=f=>jl.GetMethod("CheckFace",S).Invoke(null,new object[]{f});
         bool Has(Appearance a,uint d)=>a.Tags.Any(t=>t.Drawable==d);
+        Func<string,string,Appearance> read2=(d,n)=>(Appearance)prof.GetMethod("Read",S).Invoke(null,new object[]{Path.Combine(d,n)});
 
         var face=read("Motherhood.face");
         Check(face.Tags.Count==7,"Motherhood.face has 7 face tags");
@@ -39,10 +40,48 @@ static class DryTest {
         try{checkFace(s4);Check(false,"CheckFace rejects a full outfit");}
         catch(TargetInvocationException e){Check(e.InnerException is InvalidDataException,"CheckFace rejects a full outfit");}
 
-        var tmp=Path.Combine(Path.GetTempPath(),"jl-dry-"+Guid.NewGuid().ToString("N")+".face");
-        prof.GetMethod("Save",S).Invoke(null,new object[]{tmp,face});
-        Check(same((Appearance)prof.GetMethod("Read",S).Invoke(null,new object[]{tmp}),face),"style file save/read round trip");
-        File.Delete(tmp);
+        var dir=Path.Combine(Path.GetTempPath(),"jl-dry-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try{
+            Action<string,Appearance> save=(n,a)=>prof.GetMethod("Save",S).Invoke(null,new object[]{Path.Combine(dir,n),a});
+            save("Motherhood.face",face);
+            Check(same(read2(dir,"Motherhood.face"),face),"style file save/read round trip");
+
+            // A style that differs from Motherhood only in hair: take slot 4's hair tag in place of the template's.
+            var style=new Appearance{Model=face.Model,Tags=face.Tags.Select(t=>t.Drawable==0xDF04AF3E?s4.Tags.First(u=>u.Drawable==0x92D15AB2):t).ToList()};
+            save("Style.face",style);
+            var tryStored=jl.GetMethods(S).First(m=>m.Name=="TryStoredFace"&&m.GetParameters().Length==3);
+            int skipped=0;
+            Action<string> countSkip=_=>skipped++;
+            Func<string[],Appearance?> stored=names=>{var args2=new object[]{names.Select(n=>Path.Combine(dir,n)).ToArray(),countSkip,null};
+                return (bool)tryStored.Invoke(null,args2)?(Appearance?)args2[2]:null;};
+            var order=new[]{"Style.face","Motherhood.face","NativeJohn.face"};
+            var got=stored(order);
+            Check(got.HasValue&&Has(got.Value,0x92D15AB2)&&!Has(got.Value,0xDF04AF3E),"priority: active Style.face wins over Motherhood.face");
+
+            var bytes=File.ReadAllBytes(Path.Combine(dir,"Style.face")); bytes[bytes.Length-1]^=0xFF;
+            File.WriteAllBytes(Path.Combine(dir,"Style.face"),bytes);
+            got=stored(order);
+            Check(got.HasValue&&same(got.Value,face),"damaged Style.face (checksum) falls back to Motherhood.face");
+
+            save("Style.face",s4);   // a full outfit saved as a style fails CheckFace
+            got=stored(order);
+            Check(got.HasValue&&same(got.Value,face),"Style.face that is not a face falls back to Motherhood.face");
+            Check(skipped==2,"each skipped template is reported");
+
+            File.Delete(Path.Combine(dir,"Style.face")); File.Delete(Path.Combine(dir,"Motherhood.face"));
+            Check(!stored(order).HasValue,"no template files: nothing stored");
+        } finally { Directory.Delete(dir,true); }
+
+        // An outfit whose head is not in the table (unmapped NPC head) must not get a second head.
+        var unmapped=new Appearance{Model=s4.Model,Tags=s4.Tags.Select(t=>t.Drawable==0xCF62E176?new MetaTag{Drawable=0x12345678,Albedo=t.Albedo,Normal=t.Normal,Material=t.Material,Palette=t.Palette}:t).ToList()};
+        try{withFace(unmapped,face);Check(false,"unmapped head: merge refused");}
+        catch(TargetInvocationException e){Check(e.InnerException is InvalidDataException,"unmapped head: merge refused");}
+
+        // Two known heads in one outfit are refused as well.
+        var twoHeads=new Appearance{Model=s4.Model,Tags=s4.Tags.Concat(new[]{face.Tags.First(t=>t.Drawable==0xC266C5FA)}).ToList()};
+        try{withFace(twoHeads,face);Check(false,"two heads: merge refused");}
+        catch(TargetInvocationException e){Check(e.InnerException is InvalidDataException,"two heads: merge refused");}
         Console.WriteLine(fails==0?"ALL PASS":$"{fails} FAILED");
         return fails;
     }

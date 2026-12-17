@@ -94,7 +94,7 @@ public sealed class JohnLook : Script {
         Tick+=Verify;
         Tick+=RunMenuAction;
         Tick+=AutoTick;
-        Log($"JohnLook 1.5.7 preview / menu={menuKey} / Ctrl+PageDown or Ctrl+PageUp / Ctrl+F8 capture, Shift+F8 apply, Ctrl+Shift+F8 undo");
+        Log($"JohnLook 1.5.8 preview / menu={menuKey} / Ctrl+PageDown or Ctrl+PageUp / Ctrl+F8 capture, Shift+F8 apply, Ctrl+Shift+F8 undo");
         FirstRunStyle();
     }
     // A shipped or user-made Start.face becomes the active hair and beard style once; clothes are never touched here.
@@ -264,7 +264,7 @@ public sealed class JohnLook : Script {
     }
 
     // Preserve all non-facial tags including the shirt-matched torso and legs.
-    const uint Head=0x378AD10C;
+    const uint Head=0x378AD10C, Hair=0x864B03AE;
     static bool Face(uint c)=>c is Head or 0x864B03AE or 0xDE72533B or 0x96EDAE5C or 0xEA24B45E or 0xF87BA513
         or 0x0EAF8BBE or 0xB6B63737 or 0x15D3C7F2 or 0xECC8B25A or 0xF8016BCA;
     static bool ArthurHead(uint h)=>h is 0x5053A360 or 0x429A07ED or 0x7AB2781D or 0x47087FC1 or 0x5BECC55F;
@@ -281,14 +281,31 @@ public sealed class JohnLook : Script {
             throw new InvalidDataException("Bledny wzorzec twarzy");
         foreach(var t in face.Tags) if(!Face(Known(t.Drawable))) throw new InvalidDataException("Wzorzec zawiera ubranie");
     }
-    static bool TryStoredFace(out Appearance face){
-        foreach(var p in new[]{StylePath,FacePath,NativeFacePath}) if(File.Exists(p)) { face=Profile.Read(p); return true; }
+    // Priority: active style, then the Motherhood capture, then the native capture. A damaged file is skipped.
+    static bool TryStoredFace(out Appearance face)=>TryStoredFace(new[]{StylePath,FacePath,NativeFacePath},Log,out face);
+    static bool TryStoredFace(string[] paths,Action<string> log,out Appearance face){
+        foreach(var p in paths){
+            if(!File.Exists(p)) continue;
+            try { var f=Profile.Read(p); CheckFace(f); face=f; return true; }
+            catch(Exception ex) when(Recoverable(ex)) { log?.Invoke($"Skipping {Path.GetFileName(p)}: {ex.GetBaseException().Message}"); }
+        }
         face=default; return false;
     }
+    static string MergeInfo(Appearance outfit){
+        int heads=0, uncategorised=0;
+        foreach(var t in outfit.Tags){ uint c=Known(t.Drawable); if(c==Head)heads++; if(c==0)uncategorised++; }
+        return $"Outfit merge: {outfit.Tags.Count} tags, {uncategorised} without category, {heads} known head(s)";
+    }
     // Stored outfits may carry an NPC head or other hair; give them the active face in the same Apply.
+    // Clothes have no category, so an outfit must name exactly one known head, otherwise an unmapped head would stay.
     static Appearance WithFace(Appearance outfit,Appearance face){
         var cats=new uint[outfit.Tags.Count];
-        for(int i=0;i<cats.Length;i++)cats[i]=Known(outfit.Tags[i].Drawable);
+        int heads=0;
+        for(int i=0;i<cats.Length;i++){
+            cats[i]=Known(outfit.Tags[i].Drawable);
+            if(cats[i]==Head)heads++;
+        }
+        if(heads!=1) throw new InvalidDataException($"Stroj ma {heads} rozpoznanych glow; zakladam bez zmiany twarzy");
         return Merge(outfit,cats,face);
     }
     static uint Known(uint hash)=>hash switch {
@@ -371,6 +388,9 @@ public sealed class JohnLook : Script {
             throw new InvalidDataException("Bledny wzorzec twarzy");
         var b=Pick(a,cats,false);
         b.Tags.AddRange(face.Tags);
+        int heads=0, hair=0;
+        foreach(var t in b.Tags){ uint c=Known(t.Drawable); if(c==Head)heads++; else if(c==Hair)hair++; }
+        if(heads!=1||hair>1) throw new InvalidDataException($"Scalenie da {heads} glowy i {hair} wlosy");
         Profile.Check(b); return b;
     }
     static bool SameTag(MetaTag a,MetaTag b)=>a.Drawable==b.Drawable&&a.Albedo==b.Albedo&&a.Normal==b.Normal&&
@@ -480,7 +500,9 @@ public sealed class JohnLook : Script {
     }
     void SaveStyle(int s){
         try{
-            int p=RequireJohn(false);var a=Capture(p);var cats=Cats(p,a);
+            // Real John (barber on an epilogue save) or Arthur playing John in co-op.
+            bool swapped=Status<bool>("SelfLook","Swapped");
+            int p=RequireJohn(!swapped);var a=Capture(p);var cats=Cats(p,a);
             if(!PlayerJohn(HeadOf(a,cats)))throw new InvalidOperationException("Najpierw przywroc twarz Johna");
             var face=Pick(a,cats,true);
             CheckFace(face);
@@ -496,7 +518,8 @@ public sealed class JohnLook : Script {
             Profile.Save(StylePath,face);
             styleSlot=s;
             Log($"Style {s} active ID={face.Signature():X8}");
-            ApplyActiveFace();
+            try { ApplyActiveFace(); }
+            catch(Exception ex) when(Recoverable(ex)) { Say($"Styl {s} aktywny; zostanie nalozony pozniej ({ex.GetBaseException().Message})"); }
         }catch(Exception ex) when(Recoverable(ex)){Say(ex.GetBaseException().Message);}
     }
     void ClearStyle(){
@@ -563,11 +586,15 @@ public sealed class JohnLook : Script {
                     if(!AnyJohn(HeadOf(original,Cats(ped,original))))throw new InvalidOperationException("Najpierw przywroc twarz Johna");
                 }
                 Profile.Save(LookPath,original);
+                string note="";
                 if(slot==1&&!coopSave){
                     var cats=Cats(ped,original);
-                    if(PlayerJohn(HeadOf(original,cats)))Profile.Save(FacePath,Pick(original,cats,true));
+                    if(PlayerJohn(HeadOf(original,cats))){
+                        Profile.Save(FacePath,Pick(original,cats,true));
+                        if(File.Exists(StylePath))note=". Aktywny styl przeslania te twarz: Default hair & beard";
+                    }
                 }
-                Say($"Zapisano stroj {slot}/5, czesci {original.Tags.Count}, ID {original.Signature():X8}");
+                Say($"Zapisano stroj {slot}/5, czesci {original.Tags.Count}, ID {original.Signature():X8}{note}");
                 return;
             }
             if(revert && (undo==null || undoPed!=ped)) throw new InvalidOperationException("Brak kopii dla tej postaci");
@@ -575,6 +602,7 @@ public sealed class JohnLook : Script {
             var target=Profile.Read(revert?undo:LookPath);
             if(!revert){
                 try {
+                    Log(MergeInfo(target));
                     if(TryStoredFace(out var face)){target=WithFace(target,face);Log($"Outfit {slot} with face ID={face.Signature():X8}");}
                 } catch(Exception ex) when(Recoverable(ex)) { Log("Outfit face merge skipped: "+ex.GetBaseException().Message); }
             }

@@ -1,4 +1,4 @@
-# JohnLook 1.5.7 Preview (work in progress)
+# JohnLook 1.5.8 Preview (work in progress)
 
 JohnLook is a Red Dead Redemption 2 Story Mode add-on for [RDR2 Co-op](https://github.com/BigCheeseThe3st/rdr2-coop). It gives playable John an outfit menu and restores his saved face, hair, and beard when the game changes his appearance.
 
@@ -16,7 +16,9 @@ Start with a playable John outfit from **Appear as**. JohnLook can capture a sta
 
 ## Hair and beard styles
 
-The menu has three hair and beard styles. Set John's look (for example at a barber on your own John save), choose **Save current hair & beard to style N**, and later **Use hair & beard style N** on any outfit. Styles keep the current clothes. **Default hair & beard** returns to the story template. A `Start.face` file in the JohnLook folder becomes the active style once on first run; clothes are not changed.
+The menu has three hair and beard styles. Set John's look, for example at a barber on your own John save with **Appear as** cleared, or as John in a Co-op room. Then choose **Save current hair & beard to style N**, and later **Use hair & beard style N** on any outfit. Styles keep the current clothes. **Default hair & beard** returns to the story template. A `Start.face` file in the JohnLook folder becomes the active style once on first run; clothes are not changed.
+
+Face priority: an active style, then the Motherhood capture (Ctrl+F8 on slot 1), then the native capture. While a style is active, a new Motherhood capture is saved but not shown, and JohnLook says so; choose **Default hair & beard** to use it. A damaged template file is skipped. Saved outfits receive the active face when worn; an outfit without exactly one recognised head is worn unchanged.
 
 ## 1.5.7 changes
 
