@@ -1,5 +1,6 @@
 // Dry test for JohnLook pure logic against local .look/.face files. No game required.
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -10,7 +11,44 @@ static class DryTest {
     static int fails;
     static void Check(bool ok,string name){ Console.WriteLine((ok?"PASS ":"FAIL ")+name); if(!ok)fails++; }
 
-    // Synthetic pieces only (no saved slots): a companion face on an Online outfit.
+    // 1.5.13 tabs: tab -> rows for the character worn now (pure).
+    static void TabTests(Assembly asm){
+        var tabs=asm.GetType("Piec.MenuTabs",true); var stT=asm.GetType("Piec.MenuState",true); var whoT=asm.GetType("Piec.Who",true);
+        object State(string who,Action<object> set=null){ var s=Activator.CreateInstance(stT,true); stT.GetField("Who").SetValue(s,Enum.Parse(whoT,who)); set?.Invoke(s); return s; }
+        void F(object s,string f,object v)=>stT.GetField(f).SetValue(s,v);
+        List<(string l,string id)> Rows(int tab,object s)=>((System.Collections.IEnumerable)tabs.GetMethod("Rows").Invoke(null,new[]{(object)tab,s}))
+            .Cast<object>().Select(o=>{var x=(ITuple)o;return ((string)x[0],(string)x[1]);}).ToList();
+        string Header(int t)=>(string)tabs.GetMethod("Header").Invoke(null,new object[]{t});
+        int Step(int t,int by)=>(int)tabs.GetMethod("Step").Invoke(null,new object[]{t,by});
+        Check(Header(0)=="[Character]  Outfits  Hair  Settings"&&Header(2)=="Character  Outfits  [Hair]  Settings","header marks the tab");
+        Check(Step(0,-1)==3&&Step(3,1)==0&&Step(1,1)==2,"LB/RB wrap around the four tabs");
+        var john=State("John",s=>{ ((bool[])stT.GetField("JohnSlots").GetValue(s))[1]=true; F(s,"Slot",2); });
+        var c0=Rows(0,john);
+        Check(c0.Count==6&&c0[1].l=="Play as John (now)"&&c0[0].id=="play:PLAYER_ZERO"&&c0[4].id=="play:mp_male","Character: six characters, John marked now");
+        var o=Rows(1,john);
+        Check(o[0]==("Wear outfit 1","wear:1")&&o[1]==("Outfit 2 (selected) is empty","slot:2")&&o.Any(r=>r.id=="face")&&o.Count==8,"Outfits as John: 5 slots, save, undo, face");
+        Check(Rows(2,john).Count==5&&Rows(2,john)[0].id=="styleslot:1","Hair as John: 3 styles, save, default");
+        var man=State("OnlineMan",s=>{F(s,"FaceCaptured",true);F(s,"CompanionActive",true);});
+        var m0=Rows(0,man);
+        Check(m0.Any(r=>r==("Be Charles: on (apply again)","be:on"))&&m0.Any(r=>r==("Stop being Charles","be:off"))&&m0.Any(r=>r.l=="Play as Online man (now)"),"Character as Online man: Be Charles on, Stop");
+        Check(Rows(0,State("OnlineWoman")).Any(r=>r.id=="note"&&r.l.StartsWith("Be Sadie: face not captured")),"Online woman without Sadie's face: a note, no Be");
+        Check(Rows(1,man).Single().id=="note"&&Rows(2,man).Single().id=="note","Online man: outfits in F10, no hair styles");
+        var sadie=State("Sadie",s=>((bool[])stT.GetField("CompanionSlots").GetValue(s))[2]=true);
+        var so=Rows(1,sadie);
+        Check(so[0].id=="capture"&&so.Count==7&&so.Any(r=>r==("Wear Sadie outfit 2","cwear:2"))&&so.Any(r=>r.id=="csave:3"),"Outfits as Sadie: capture face + 3 slots");
+        Check(!Rows(0,sadie).Any(r=>r.id.StartsWith("be:")),"Be rows only on an Online body");
+        var dutch=State("Other",s=>F(s,"Presets",3));
+        Check(Rows(1,dutch).Select(r=>r.id).SequenceEqual(new[]{"preset:0","preset:1","preset:2"}),"Outfits as another character: Co-op presets");
+        Check(Rows(1,State("Arthur")).Single().id=="note","Arthur himself: no slots");
+        var set=Rows(3,State("Arthur",s=>{F(s,"Auto",false);F(s,"Pad","L3+R3");}));
+        Check(set.Select(r=>r.id).SequenceEqual(new[]{"auto","cauto","cskin","pad"})&&set[0].l.EndsWith("Off")&&set[3].l=="Controller shortcut: L3+R3","Settings: face repair, companion face, skin, controller");
+        string Next(string v)=>(string)tabs.GetMethod("NextPad").Invoke(null,new object[]{v});
+        Check(Next("DpadDown")=="RBDown"&&Next("No")=="DpadDown"&&Next("l3r3")=="No","controller shortcut cycles and wraps");
+        uint J(string n)=>(uint)asm.GetType("Piec.Profile").GetMethod("Joaat").Invoke(null,new object[]{n});
+        Check(J("INPUT_FRONTEND_RB")==0x17BEC168u,"LB/RB by name: INPUT_FRONTEND_RB matches 1.5.10's constant");
+        for(int tab=0;tab<4;tab++) foreach(var w in Enum.GetNames(whoT)){ var r=Rows(tab,State(w)); if(r.Count==0||r.Any(x=>string.IsNullOrEmpty(x.l)||string.IsNullOrEmpty(x.id))){ Check(false,$"tab {tab} as {w}: rows"); return; } }
+        Check(true,"every tab has rows for every character");
+    }    // Synthetic pieces only (no saved slots): a companion face on an Online outfit.
     static void CompanionTests(Type jl,Type prof,Func<string,uint> J){
         const BindingFlags S=BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.Public;
         uint Head=0x378AD10C, Hair=0x864B03AE, Brows=0x0EAF8BBE, Eyes=0xDE72533B, Teeth=0x96EDAE5C, Up=J("bodies_upper"), Low=J("bodies_lower");
@@ -148,7 +186,8 @@ static class DryTest {
         Check((string)prof2.GetMethod("CompanionName").Invoke(null,new object[]{J("CS_charlessmith")})=="Charles"
               &&(string)prof2.GetMethod("CompanionName").Invoke(null,new object[]{J("cs_mrsadler")})=="Sadie"
               &&prof2.GetMethod("CompanionName").Invoke(null,new object[]{0x0D7114C9u})==null,"companions: Charles and Sadie only");
-        CompanionTests(jl,prof2,J);        Console.WriteLine(fails==0?"ALL PASS":$"{fails} FAILED");
+        CompanionTests(jl,prof2,J);
+        TabTests(jl.Assembly);        Console.WriteLine(fails==0?"ALL PASS":$"{fails} FAILED");
         return fails;
     }
 }

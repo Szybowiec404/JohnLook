@@ -70,6 +70,95 @@ internal static class Profile {
         } finally { if(File.Exists(tmp)) File.Delete(tmp); }
     }
 }
+// ---- 1.5.13 menu tabs: what each tab lists for the character worn now. Pure (DryTest): rows are (label, id) and the
+// script maps an id to its action. One list; switching a tab replaces it in place (no frame without a menu).
+internal enum Who { Arthur, John, Charles, Sadie, OnlineMan, OnlineWoman, Other }
+internal sealed class MenuState {
+    public Who Who=Who.Arthur;
+    public bool OwnJohn;                       // John is the story character (epilogue): his own look, no Appear as
+    public bool[] JohnSlots=new bool[6]; public int Slot=1;
+    public bool[] CompanionSlots=new bool[4];
+    public bool FaceCaptured, CompanionActive, CompanionAuto=true, CompanionBody, Auto=true;
+    public bool[] Styles=new bool[4]; public int StyleSlot=1;
+    public int Presets;
+    public string Pad="D-pad down";
+}
+internal static class MenuTabs {
+    public static readonly string[] Names={"Character","Outfits","Hair","Settings"};
+    public static readonly (Who who,string label,string model)[] Characters={
+        (Who.Arthur,"Arthur","PLAYER_ZERO"),(Who.John,"John","PLAYER_THREE"),(Who.Charles,"Charles","CS_charlessmith"),
+        (Who.Sadie,"Sadie","CS_mrsadler"),(Who.OnlineMan,"Online man","mp_male"),(Who.OnlineWoman,"Online woman","mp_female")};
+    public static readonly string[] PadMenus={"DpadDown","RBDown","Select","L3R3","No"};
+    public static string Header(int tab)=>string.Join("  ",Names.Select((n,i)=>i==tab?"["+n+"]":n));
+    public static int Step(int tab,int by)=>(tab+by%Names.Length+Names.Length)%Names.Length;
+    static string Companion(Who w)=>w==Who.OnlineMan||w==Who.Charles?"Charles":"Sadie";
+
+    public static List<(string label,string id)> Rows(int tab,MenuState s){
+        var r=new List<(string,string)>();
+        bool john=s.Who==Who.John;
+        switch(tab){
+        case 0:
+            foreach(var c in Characters) r.Add(($"Play as {c.label}{(c.who==s.Who?" (now)":"")}","play:"+c.model));
+            if(s.Who==Who.OnlineMan||s.Who==Who.OnlineWoman){
+                string n=Companion(s.Who);
+                if(!s.FaceCaptured) r.Add(($"Be {n}: face not captured yet (Play as {n}, Outfits > Capture face)","note"));
+                else r.Add((s.CompanionActive?$"Be {n}: on (apply again)":$"Be {n}","be:on"));
+                if(s.CompanionActive) r.Add(($"Stop being {n}","be:off"));
+            }
+            break;
+        case 1:
+            if(john){
+                for(int i=1;i<=5;i++){
+                    string sel=i==s.Slot?" (selected)":"";
+                    r.Add(s.JohnSlots[i]?($"Wear outfit {i}{sel}","wear:"+i):($"Outfit {i}{sel} is empty","slot:"+i));
+                }
+                r.Add(($"Save current outfit to slot {s.Slot}","save"));
+                r.Add(("Undo outfit change","undo"));
+                r.Add(("Restore John's face","face"));
+            } else if(s.Who==Who.Charles||s.Who==Who.Sadie){
+                string n=s.Who==Who.Charles?"Charles":"Sadie";
+                r.Add(($"Capture {n}'s face (for Online clothes)","capture"));
+                for(int i=1;i<=3;i++){
+                    r.Add(s.CompanionSlots[i]?($"Wear {n} outfit {i}","cwear:"+i):($"{n} outfit {i} is empty","note"));
+                    r.Add(($"Save current outfit to {n} {i}","csave:"+i));
+                }
+            } else if(s.Who==Who.OnlineMan||s.Who==Who.OnlineWoman){
+                r.Add(("Online clothes: F10 > Character, piece by piece","note"));
+            } else if(s.Presets>0){
+                for(int i=1;i<=s.Presets;i++) r.Add(($"Outfit {i} of {s.Presets}","preset:"+(i-1)));
+            } else r.Add((s.Who==Who.Arthur?"Arthur dresses at the camp wardrobe":"No outfits for this character","note"));
+            break;
+        case 2:
+            if(!john){ r.Add(("Hair & beard styles are John's (Play as John)","note")); break; }
+            for(int i=1;i<=3;i++){
+                string mark=i==s.StyleSlot?" (selected)":"";
+                r.Add(s.Styles[i]?($"Use hair & beard style {i}{mark}","style:"+i):($"Hair & beard style {i}{mark} is empty","styleslot:"+i));
+            }
+            r.Add(($"Save current hair & beard to style {s.StyleSlot}","stylesave"));
+            r.Add(("Default hair & beard (story template)","styledefault"));
+            break;
+        default:
+            r.Add(($"Automatic face repair (John): {(s.Auto?"On":"Off")}","auto"));
+            r.Add(($"Automatic companion face (Online): {(s.CompanionAuto?"On":"Off")}","cauto"));
+            r.Add(($"Companion skin on the Online body: {(s.CompanionBody?"On":"Off")} (experimental)","cskin"));
+            r.Add(($"Controller shortcut: {s.Pad}","pad"));
+            break;
+        }
+        return r;
+    }
+    public static string Hint(int tab,MenuState s)=>tab switch{
+        0=>"Uses Co-op Appear as (F10 > Character). B/Esc closes.",
+        1=>s.Who==Who.John?"Slots 1 and 2 are protected while playing co-op. B/Esc closes."
+          :s.Who==Who.Charles||s.Who==Who.Sadie?"Change clothes with F10 > Appear as outfits, then save. B/Esc closes."
+          :"B/Esc closes.",
+        2=>s.Who==Who.John?"Stand on foot as John. B/Esc closes.":"B/Esc closes.",
+        _=>"Saved for this session; the controller shortcut is saved to JohnLook.ini. B/Esc closes."};
+    public static string NextPad(string current){
+        int i=Array.FindIndex(PadMenus,p=>p.Equals(current,StringComparison.OrdinalIgnoreCase));
+        return PadMenus[(i+1)%PadMenus.Length];
+    }
+    public static string PadLabel(string v)=>v.ToLowerInvariant() switch{"rbdown"=>"RB+D-pad down","select"=>"View/Select","l3r3"=>"L3+R3","no"=>"Off",_=>"D-pad down"};
+}
 public sealed class JohnLook : Script {
     static readonly string Root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"RDR2-Piec","JohnLook");
     readonly Keys menuKey, altMenuKey;
@@ -108,8 +197,9 @@ public sealed class JohnLook : Script {
         Tick+=RunMenuAction;
         Tick+=AutoTick;
         Tick+=CompanionTick;
-        if(padMenu) Tick+=PadTick;
-        Log($"JohnLook 1.5.12 preview / menu={menuKey} alt={altMenuKey} pad={(padMenu?padName:"off")} / Ctrl+PageDown or Ctrl+PageUp / Ctrl+F8 capture, Shift+F8 apply, Ctrl+Shift+F8 undo");
+        Tick+=PadTick;   // checks padMenu: the Settings tab can turn it on
+        Tick+=TabTick;
+        Log($"JohnLook 1.5.13 preview / menu={menuKey} alt={altMenuKey} pad={(padMenu?padName:"off")} / Ctrl+PageDown or Ctrl+PageUp / Ctrl+F8 capture, Shift+F8 apply, Ctrl+Shift+F8 undo");
         FirstRunStyle();
     }
     // A shipped or user-made Start.face becomes the active hair and beard style once; clothes are never touched here.
@@ -182,17 +272,17 @@ public sealed class JohnLook : Script {
     static bool SetPadCombo(string v) {
         switch(v.Trim().ToLowerInvariant()){
             case "no": case "off": case "0": case "false": return false;
-            case "l3r3": padCombo=new[]{new[]{FrontendLS,PadDuck},new[]{FrontendRS,PadLookBehind}}; padName="L3+R3"; return true;
-            case "rbdown": padCombo=new[]{new[]{FrontendRB},DownAny}; padName="RB+D-pad down"; return true;
-            case "select": padCombo=new[]{new[]{FrontendSelect}}; padName="View/Select"; return true;
-            default: padCombo=new[]{DownAny}; padName="D-pad down"; return true;   // Yes, DpadDown, anything else
+            case "l3r3": padCombo=new[]{new[]{FrontendLS,PadDuck},new[]{FrontendRS,PadLookBehind}}; padName="L3+R3"; padSetting="L3R3"; return true;
+            case "rbdown": padCombo=new[]{new[]{FrontendRB},DownAny}; padName="RB+D-pad down"; padSetting="RBDown"; return true;
+            case "select": padCombo=new[]{new[]{FrontendSelect}}; padName="View/Select"; padSetting="Select"; return true;
+            default: padCombo=new[]{DownAny}; padName="D-pad down"; padSetting="DpadDown"; return true;   // Yes, DpadDown, anything else
         }
     }
     long padSince; bool padFired;
     static bool PadHeld(uint input) => PAD.IS_CONTROL_PRESSED(0,input) || PAD.IS_DISABLED_CONTROL_PRESSED(0,input);
     void PadTick(object sender,EventArgs e) {
         try {
-            if(PAD.IS_USING_KEYBOARD_AND_MOUSE(0) || !padCombo.All(g=>g.Any(PadHeld))) { padSince=0; padFired=false; return; }
+            if(!padMenu || PAD.IS_USING_KEYBOARD_AND_MOUSE(0) || !padCombo.All(g=>g.Any(PadHeld))) { padSince=0; padFired=false; return; }
             long now=Environment.TickCount64;
             if(padSince==0) padSince=now;
             if(padFired || now-padSince<1000) return;
@@ -226,67 +316,111 @@ public sealed class JohnLook : Script {
                 return;
             }
             var rows=new List<(string,Action)>();
-            void Add(string label,Action act){int row=rows.Count;rows.Add((label,Keep(row,act)));}
-            uint companion=WornCompanion();
-            if(OnlinePed(out uint online)!=0){
-                uint who=Profile.CompanionFor(online);
-                string wn=Profile.CompanionName(who);
-                bool active=File.Exists(ActivePath(online));
-                if(File.Exists(CompanionFacePath(who))) Add(active?$"Be {wn}: on (apply again)":$"Be {wn}",()=>pendingMenuAction=()=>BeCompanion(online,true));
-                else Add($"{wn}'s face not captured yet (Appear as {wn} first)",()=>{});
-                if(active) Add($"Stop being {wn}",()=>pendingMenuAction=()=>BeCompanion(online,false));
-                Add($"Automatic {wn} face: {(companionAuto?"On":"Off")}",()=>companionAuto=!companionAuto);
-                Add($"{wn}'s skin on the body: {(companionBody?"On":"Off")} (experimental)",()=>pendingMenuAction=()=>{companionBody=!companionBody;if(File.Exists(ActivePath(online)))ApplyCompanion(true);});
-                pick.GetMethod("Open",BindingFlags.Public|BindingFlags.Static).Invoke(null,
-                    new object[]{"JohnLook: "+wn,rows,(Action)(()=>reopenRow=-1),"Prototype: the companion's face on Online clothes (F10 > Character). B/Esc closes.",0,null,Math.Max(0,Math.Min(start,rows.Count-1))});
-                ourList=CurrentList();
-                if(!refresh)Log("Menu opened (Online "+wn+")");
-                return;
-            }
-            if(companion!=0){
-                string name=Profile.CompanionName(companion);
-                Add($"Capture {name}'s face (for Online clothes)",()=>pendingMenuAction=()=>CaptureCompanionFace(companion));
-                for(int i=1;i<=3;i++){
-                    int s=i;
-                    if(File.Exists(CompanionPath(companion,s))) Add($"Wear {name} outfit {s}",()=>pendingMenuAction=()=>CompanionOutfit(companion,s,false));
-                    else Add($"{name} outfit {s} is empty",()=>{});
-                    Add($"Save current outfit to {name} {s}",()=>pendingMenuAction=()=>CompanionOutfit(companion,s,true));
-                }
-                pick.GetMethod("Open",BindingFlags.Public|BindingFlags.Static).Invoke(null,
-                    new object[]{"JohnLook: "+name,rows,(Action)(()=>reopenRow=-1),"Outfit slots for "+name+". Change clothes with F10 > Appear as outfits, then save. B/Esc closes.",0,null,Math.Max(0,Math.Min(start,rows.Count-1))});
-                ourList=CurrentList();
-                if(!refresh)Log("Menu opened ("+name+")");
-                return;
-            }
-            for(int i=1;i<=5;i++){
-                int selected=i;
-                string path=Path.Combine(Root,i==1?"John.look":$"John-{i}.look");
-                string active=i==slot?" (selected)":"";
-                if(File.Exists(path)) Add($"Wear outfit {i}{active}",()=>QueueOutfit(selected));
-                else Add($"Outfit {i}{active} is empty",()=>slot=selected);
-            }
-            Add($"Save current outfit to slot {slot}",()=>pendingMenuAction=()=>RunOutfitAction(true,false));
-            Add("Undo outfit change",()=>pendingMenuAction=()=>RunOutfitAction(false,true));
-            Add("Restore John's face",()=>pendingMenuAction=()=>Special(true));
-            Add($"Automatic face repair: {(auto?"On":"Off")}",()=>pendingMenuAction=()=>Special(false));
-            for(int i=1;i<=3;i++){
-                int s=i;
-                string mark=s==styleSlot?" (selected)":"";
-                if(File.Exists(StyleSlotPath(s))) Add($"Use hair & beard style {s}{mark}",()=>pendingMenuAction=()=>UseStyle(s));
-                else Add($"Hair & beard style {s}{mark} is empty",()=>styleSlot=s);
-            }
-            Add($"Save current hair & beard to style {styleSlot}",()=>pendingMenuAction=()=>SaveStyle(styleSlot));
-            Add("Default hair & beard (story template)",()=>pendingMenuAction=ClearStyle);
-            string hint=SafePed()!=0
-                ?"Slots 1 and 2 are protected while playing co-op. B/Esc closes."
-                :"Use Appear as: John Marston and stand on foot to wear an outfit.";
+            var state=ReadState();
+            foreach(var (label,id) in MenuTabs.Rows(tab,state)){ int row=rows.Count; var act=RowAction(id,state); rows.Add((label,act==null?(Action)(()=>OpenMenu(row,true)):Keep(row,act))); }
+            string pad=PAD.IS_USING_KEYBOARD_AND_MOUSE(0)?"Q/E or Left/Right":"LB/RB";
             pick.GetMethod("Open",BindingFlags.Public|BindingFlags.Static).Invoke(null,
-                new object[]{"JohnLook",rows,(Action)(()=>reopenRow=-1),hint,0,null,Math.Max(0,Math.Min(start,rows.Count-1))});
+                new object[]{"JohnLook   "+MenuTabs.Header(tab),rows,(Action)(()=>reopenRow=-1),pad+": tabs. "+MenuTabs.Hint(tab,state),0,null,Math.Max(0,Math.Min(start,rows.Count-1))});
             ourList=CurrentList();
-            if(!refresh)Log("Menu opened");
+            if(!refresh)Log($"Menu opened ({MenuTabs.Names[tab]}, {state.Who})");
         } catch(Exception ex) when(Recoverable(ex)){
             Say("Menu unavailable: "+ex.GetBaseException().Message);
         }
+    }
+
+    // ---- tabs (1.5.13) ----
+    int tab;
+    static string padSetting="DpadDown";
+    MenuState ReadState(){
+        var s=new MenuState{Slot=slot,StyleSlot=styleSlot,Auto=auto,CompanionAuto=companionAuto,CompanionBody=companionBody,Pad=MenuTabs.PadLabel(padMenu?padSetting:"No")};
+        int p=PLAYER.PLAYER_PED_ID();
+        uint m=p!=0&&ENTITY.DOES_ENTITY_EXIST(p)?ENTITY.GET_ENTITY_MODEL(p):0;
+        bool swapped=Status<bool>("SelfLook","Swapped");
+        s.Who=m==Profile.John?Who.John:m==Profile.Charles?Who.Charles:m==Profile.Sadie?Who.Sadie:m==Profile.MpMale?Who.OnlineMan
+             :m==Profile.MpFemale?Who.OnlineWoman:m==Profile.Arthur?Who.Arthur:Who.Other;
+        s.OwnJohn=!swapped&&m==Profile.John;
+        for(int i=1;i<=5;i++)s.JohnSlots[i]=File.Exists(Path.Combine(Root,i==1?"John.look":$"John-{i}.look"));
+        for(int i=1;i<=3;i++)s.Styles[i]=File.Exists(StyleSlotPath(i));
+        if(s.Who==Who.Charles||s.Who==Who.Sadie) for(int i=1;i<=3;i++)s.CompanionSlots[i]=File.Exists(CompanionPath(m,i));
+        if(s.Who==Who.OnlineMan||s.Who==Who.OnlineWoman){
+            s.FaceCaptured=File.Exists(CompanionFacePath(Profile.CompanionFor(m)));
+            s.CompanionActive=File.Exists(ActivePath(m));
+        }
+        if(s.Who==Who.Other||(s.Who==Who.Arthur&&swapped)) try{ s.Presets=Status<int>("SelfLook","OutfitCount"); }catch(Exception ex) when(Recoverable(ex)){ Log("Outfit count: "+ex.GetBaseException().Message); }
+        return s;
+    }
+    // null = a label only (the list stays as it is)
+    Action RowAction(string id,MenuState s){
+        string arg=id.Contains(':')?id.Substring(id.IndexOf(':')+1):"";
+        int n=int.TryParse(arg,out int v)?v:0;
+        uint worn=ENTITY.GET_ENTITY_MODEL(PLAYER.PLAYER_PED_ID());
+        switch(id.Split(':')[0]){
+            case "play": return ()=>pendingMenuAction=()=>PlayAs(arg);
+            case "be": return ()=>pendingMenuAction=()=>BeCompanion(worn,arg=="on");
+            case "wear": return ()=>QueueOutfit(n);
+            case "slot": return ()=>slot=n;
+            case "save": return ()=>pendingMenuAction=()=>RunOutfitAction(true,false);
+            case "undo": return ()=>pendingMenuAction=()=>RunOutfitAction(false,true);
+            case "face": return ()=>pendingMenuAction=()=>Special(true);
+            case "capture": return ()=>pendingMenuAction=()=>CaptureCompanionFace(worn);
+            case "cwear": return ()=>pendingMenuAction=()=>CompanionOutfit(worn,n,false);
+            case "csave": return ()=>pendingMenuAction=()=>CompanionOutfit(worn,n,true);
+            case "preset": return ()=>pendingMenuAction=()=>CoopSave("Coop","AppearOutfit",n.ToString());
+            case "style": return ()=>pendingMenuAction=()=>UseStyle(n);
+            case "styleslot": return ()=>styleSlot=n;
+            case "stylesave": return ()=>pendingMenuAction=()=>SaveStyle(styleSlot);
+            case "styledefault": return ()=>pendingMenuAction=ClearStyle;
+            case "auto": return ()=>pendingMenuAction=()=>Special(false);
+            case "cauto": return ()=>companionAuto=!companionAuto;
+            case "cskin": return ()=>pendingMenuAction=()=>{companionBody=!companionBody;uint o=ENTITY.GET_ENTITY_MODEL(PLAYER.PLAYER_PED_ID());if(Profile.CompanionFor(o)!=0&&File.Exists(ActivePath(o)))ApplyCompanion(true);};
+            case "pad": return ()=>NextPadMenu();
+            default: return null;
+        }
+    }
+    // Co-op Appear as, as F10 > Character > Appear as saves it. The story character itself is "own" (empty).
+    void PlayAs(string model){
+        try{
+            uint story=Status<uint>("SelfLook","RealStoryModel");
+            string value=Profile.Joaat(model)==story?"":model;
+            CoopSave(null,null,value);
+            Log($"Play as {model} (AppearAs={(value==""?"own":value)})");
+        }catch(Exception ex) when(Recoverable(ex)){ Say("Appear as unavailable: "+ex.GetBaseException().Message); }
+    }
+    static void CoopSave(string section,string key,string value){
+        var t=Mod("SettingsTab");
+        if(section==null) t.GetMethod("SaveAppear",BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.Public).Invoke(null,new object[]{value,false});
+        else if(!(bool)t.GetMethod("Save",BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.Public).Invoke(null,new object[]{section,key,value}))
+            throw new InvalidOperationException("Co-op did not save "+key);
+    }
+    void NextPadMenu(){
+        string next=MenuTabs.NextPad(padMenu?padSetting:"No");
+        try{
+            string path=Path.Combine(Root,"JohnLook.ini");
+            var lines=File.Exists(path)?File.ReadAllLines(path).ToList():new List<string>{"[Controls]"};
+            bool controls=false, done=false;
+            for(int i=0;i<lines.Count&&!done;i++){
+                string l=lines[i].Trim();
+                if(l.StartsWith("[")){ if(controls){ lines.Insert(i,"PadMenu="+next); done=true; } controls=l.Equals("[Controls]",StringComparison.OrdinalIgnoreCase); continue; }
+                if(controls&&l.StartsWith("PadMenu",StringComparison.OrdinalIgnoreCase)&&l.Contains('=')){ lines[i]="PadMenu="+next+"   ; controller, hold ~1 s: DpadDown, RBDown, Select, L3R3, No"; done=true; }
+            }
+            if(!done){ if(!controls) lines.Add("[Controls]"); lines.Add("PadMenu="+next); }
+            if(File.Exists(path))File.Copy(path,path+".bak",true);
+            File.WriteAllLines(path,lines);
+        }catch(Exception ex) when(Recoverable(ex)){ Log("PadMenu not saved: "+ex.GetBaseException().Message); }
+        padMenu=SetPadCombo(next); padSetting=padMenu?next:padSetting;
+        Log($"Controller shortcut: {MenuTabs.PadLabel(next)}");
+    }
+    bool OurListOpen(){ try{ return ourList!=null&&ReferenceEquals(CurrentList(),ourList); }catch(Exception ex) when(Recoverable(ex)){ return false; } }
+    void SwitchTab(int by){
+        tab=MenuTabs.Step(tab,by);
+        OpenMenu(0,true);
+    }
+    static readonly uint FrontendLB=Profile.Joaat("INPUT_FRONTEND_LB"), FrontendRBTab=Profile.Joaat("INPUT_FRONTEND_RB");
+    void TabTick(object sender,EventArgs e){
+        if(ourList==null||PAD.IS_USING_KEYBOARD_AND_MOUSE(0)||!OurListOpen())return;
+        // Co-op's list turns LB/RB into Q/E and ignores them; JohnLook reads the same frame's buttons.
+        if(PAD.IS_DISABLED_CONTROL_JUST_PRESSED(0,FrontendLB))SwitchTab(-1);
+        else if(PAD.IS_DISABLED_CONTROL_JUST_PRESSED(0,FrontendRBTab))SwitchTab(1);
     }
 
     void QueueOutfit(int selected) {
@@ -808,6 +942,10 @@ public sealed class JohnLook : Script {
     }
 
     void Down(object sender,KeyEventArgs e) {
+        if((e.KeyCode==Keys.Q||e.KeyCode==Keys.E||e.KeyCode==Keys.Left||e.KeyCode==Keys.Right) && !e.Control && !e.Alt && OurListOpen()){
+            SwitchTab(e.KeyCode==Keys.Q||e.KeyCode==Keys.Left?-1:1);
+            return;
+        }
         if((e.KeyCode==menuKey||(altMenuKey!=Keys.None&&e.KeyCode==altMenuKey)) && !e.Control && !e.Shift && !e.Alt){
             if(!menuHeld){
                 menuHeld=true;
