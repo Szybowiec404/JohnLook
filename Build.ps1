@@ -8,7 +8,7 @@ if (-not $sdk) { throw "Install the .NET $SdkVersion SDK (release builds use 9.0
 $sdkRoot = [regex]::Match($sdk, '\[(.+)\]').Groups[1].Value
 $csc = Join-Path $sdkRoot "$SdkVersion\Roslyn\bincore\csc.dll"
 
-$runtimeNames = 'System.Private.CoreLib','System.Runtime','System.Collections','System.Console','System.Security.Cryptography','System.Runtime.Loader','System.Runtime.InteropServices','System.Threading','System.IO.FileSystem','System.Linq','System.Memory','System.Private.Uri'
+$runtimeNames = 'System.Private.CoreLib','System.Runtime','System.Drawing.Primitives','System.Collections','System.Console','System.Security.Cryptography','System.Runtime.Loader','System.Runtime.InteropServices','System.Threading','System.IO.FileSystem','System.Linq','System.Memory','System.Private.Uri'
 $references = foreach ($name in $runtimeNames) { Join-Path $runtime "$name.dll" }
 $references += foreach ($name in 'RDR2Coop','RDR2Coop.Api','RDR2Coop.Core') { Join-Path $coop "$name.dll" }
 foreach ($reference in $references) { if (-not (Test-Path -LiteralPath $reference -PathType Leaf)) { throw "Dependency missing: $reference" } }
