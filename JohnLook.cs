@@ -1,6 +1,7 @@
 // JohnLook for RDR2 Co-op 0.9.3. Local John appearance repair, including during story missions.
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.IO;
 using System.Reflection;
 using System.Security.Cryptography;
@@ -96,7 +97,7 @@ public sealed class JohnLook : Script {
         Tick+=RunMenuAction;
         Tick+=AutoTick;
         if(padMenu) Tick+=PadTick;
-        Log($"JohnLook 1.5.9 preview / menu={menuKey} alt={altMenuKey} pad L3+R3={(padMenu?"on":"off")} / Ctrl+PageDown or Ctrl+PageUp / Ctrl+F8 capture, Shift+F8 apply, Ctrl+Shift+F8 undo");
+        Log($"JohnLook 1.5.10 preview / menu={menuKey} alt={altMenuKey} pad={(padMenu?padName:"off")} / Ctrl+PageDown or Ctrl+PageUp / Ctrl+F8 capture, Shift+F8 apply, Ctrl+Shift+F8 undo");
         FirstRunStyle();
     }
     // A shipped or user-made Start.face becomes the active hair and beard style once; clothes are never touched here.
@@ -112,7 +113,7 @@ public sealed class JohnLook : Script {
         } catch(Exception ex) when(Recoverable(ex)) { Log("Start style skipped: "+ex.GetBaseException().Message); }
     }
     // [Controls] Keybind (default Scroll Lock), AltKeybind (default F8, for keyboards without Scroll Lock;
-    // "None" turns it off) and PadMenu (hold L3+R3 about 1 s on a controller; Yes by default).
+    // "None" turns it off) and PadMenu (controller buttons held ~1 s; D-pad down by default).
     static (Keys main,Keys alt,bool pad) ReadControls() {
         string path=Path.Combine(Root,"JohnLook.ini");
         Keys main=Keys.Scroll, alt=Keys.F8; bool pad=true;
@@ -124,7 +125,7 @@ public sealed class JohnLook : Script {
                 writer.WriteLine("[Controls]");
                 writer.WriteLine("Keybind=ScrollLock");
                 writer.WriteLine("AltKeybind=F8      ; second menu key for laptops without Scroll Lock, None = off");
-                writer.WriteLine("PadMenu=Yes        ; controller: hold L3+R3 about 1 s");
+                writer.WriteLine("PadMenu=DpadDown   ; controller, hold ~1 s: DpadDown, RBDown (RB+D-pad down), Select, L3R3, No");
                 return (main,alt,pad);
             }
             bool controls=false;
@@ -141,7 +142,7 @@ public sealed class JohnLook : Script {
                 if(name.Equals("Keybind",StringComparison.OrdinalIgnoreCase)) main=ParseKey(value,Keys.Scroll,"Keybind");
                 else if(name.Equals("AltKeybind",StringComparison.OrdinalIgnoreCase)) alt=ParseKey(value,Keys.F8,"AltKeybind");
                 else if(name.Equals("PadMenu",StringComparison.OrdinalIgnoreCase))
-                    pad=!(value.Equals("No",StringComparison.OrdinalIgnoreCase)||value.Equals("Off",StringComparison.OrdinalIgnoreCase)||value=="0"||value.Equals("false",StringComparison.OrdinalIgnoreCase));
+                    pad=SetPadCombo(value);
             }
         } catch(Exception ex) when(Recoverable(ex)){
             Log("Menu configuration could not be read: "+ex.GetBaseException().Message);
@@ -158,27 +159,42 @@ public sealed class JohnLook : Script {
         return fallback;
     }
 
-    // Controller: L3 (INPUT_DUCK) + R3 (INPUT_LOOK_BEHIND) held together ~1 s opens the menu once per hold.
-    const uint PadDuck=0xDB096B85, PadLookBehind=0x9959A6F0;
+    // Controller: the chosen buttons held ~1 s open the menu once per hold. Raw front-end inputs, so it works on foot and
+    // on horseback. 1.5.9 used L3+R3 (the test: that is also Eagle Eye, and on a horse they are other inputs).
+    const uint FrontendDown=0x05CA7C52, FrontendRB=0x17BEC168, FrontendSelect=0x171910DC, FrontendLS=0x43CDA5B0, FrontendRS=0x7DA48D2A;
+    static uint[] padCombo={FrontendDown};
+    static string padName="D-pad down";
+    static bool SetPadCombo(string v) {
+        switch(v.Trim().ToLowerInvariant()){
+            case "no": case "off": case "0": case "false": return false;
+            case "l3r3": padCombo=new[]{FrontendLS,FrontendRS}; padName="L3+R3"; return true;
+            case "rbdown": padCombo=new[]{FrontendRB,FrontendDown}; padName="RB+D-pad down"; return true;
+            case "select": padCombo=new[]{FrontendSelect}; padName="View/Select"; return true;
+            default: padCombo=new[]{FrontendDown}; padName="D-pad down"; return true;   // Yes, DpadDown, anything else
+        }
+    }
     long padSince; bool padFired;
     static bool PadHeld(uint input) => PAD.IS_CONTROL_PRESSED(0,input) || PAD.IS_DISABLED_CONTROL_PRESSED(0,input);
     void PadTick(object sender,EventArgs e) {
         try {
-            if(PAD.IS_USING_KEYBOARD_AND_MOUSE(0) || !(PadHeld(PadDuck) && PadHeld(PadLookBehind))) { padSince=0; padFired=false; return; }
+            if(PAD.IS_USING_KEYBOARD_AND_MOUSE(0) || !padCombo.All(PadHeld)) { padSince=0; padFired=false; return; }
             long now=Environment.TickCount64;
             if(padSince==0) padSince=now;
-            if(padFired || now-padSince<900) return;
+            if(padFired || now-padSince<1000) return;
             padFired=true;
-            Log("Menu requested with controller L3+R3");
+            Log("Menu requested with controller "+padName);
             OpenMenu();
         } catch(Exception ex) when(Recoverable(ex)) { padMenu=false; Log("Controller menu disabled: "+ex.GetBaseException().Message); }
     }
 
-    // Co-op's PickList closes before running a row; JohnLook reopens on the same row until B/Esc.
+    // Co-op's PickList closes before running a row. JohnLook opens the next list in the same call (no frame without a
+    // menu: the 1.5.9 test saw it flicker), and refreshes it in place after a queued action, until B/Esc.
     int reopenRow=-1, styleSlot=1;
-    Action Keep(int row,Action act)=>()=>{reopenRow=row;act();};
+    object ourList;
+    Action Keep(int row,Action act)=>()=>{act();OpenMenu(row);if(pendingMenuAction!=null)reopenRow=row;};
+    object CurrentList()=>Mod("PickList").GetProperty("Current",BindingFlags.Public|BindingFlags.Static|BindingFlags.NonPublic)?.GetValue(null);
 
-    void OpenMenu(int start=0) {
+    void OpenMenu(int start=0,bool refresh=false) {
         try {
             string blockedBy=null;
             if(HUD.IS_PAUSE_MENU_ACTIVE())blockedBy="pause menu";
@@ -190,7 +206,7 @@ public sealed class JohnLook : Script {
                 return;
             }
             var pick=Mod("PickList");
-            if((bool)pick.GetProperty("IsOpen").GetValue(null)){
+            if(!(refresh&&ourList!=null&&ReferenceEquals(CurrentList(),ourList)) && (bool)pick.GetProperty("IsOpen").GetValue(null)){
                 Log("Menu key received while another Co-op menu was open");
                 return;
             }
@@ -220,7 +236,8 @@ public sealed class JohnLook : Script {
                 :"Use Appear as: John Marston and stand on foot to wear an outfit.";
             pick.GetMethod("Open",BindingFlags.Public|BindingFlags.Static).Invoke(null,
                 new object[]{"JohnLook",rows,(Action)(()=>reopenRow=-1),hint,0,null,Math.Max(0,Math.Min(start,rows.Count-1))});
-            Log("Menu opened");
+            ourList=CurrentList();
+            if(!refresh)Log("Menu opened");
         } catch(Exception ex) when(Recoverable(ex)){
             Say("Menu unavailable: "+ex.GetBaseException().Message);
         }
@@ -237,13 +254,13 @@ public sealed class JohnLook : Script {
         var action=pendingMenuAction;
         pendingMenuAction=null;
         action?.Invoke();
-        if(reopenRow<0)return;
+        if(reopenRow<0||action==null)return;
         int row=reopenRow;
         reopenRow=-1;
         try {
-            if((bool)Mod("PickList").GetProperty("IsOpen").GetValue(null))return;
-        } catch(Exception ex) when(Recoverable(ex)) { Log("Menu reopen check: "+ex.GetBaseException().Message); return; }
-        OpenMenu(row);
+            if(ourList==null||!ReferenceEquals(CurrentList(),ourList))return;   // closed with B/Esc, or another menu took over
+        } catch(Exception ex) when(Recoverable(ex)) { Log("Menu refresh check: "+ex.GetBaseException().Message); return; }
+        OpenMenu(row,true);   // same list replaced in place: labels show the action's result
     }
     static void Log(string msg) {
         try {

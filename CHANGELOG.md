@@ -1,5 +1,9 @@
 # JohnLook changelog
 
+## 1.5.10 Preview (not released)
+- Controller menu: hold D-pad down ~1 s by default (`PadMenu=DpadDown`; also `RBDown`, `Select`, `L3R3`, `No`). Raw front-end inputs, so it works on horseback. 1.5.9's L3+R3 was also Eagle Eye.
+- The menu no longer flickers after a choice: the next list opens in the same call and is refreshed in place after the action.
+
 ## 1.5.9 Preview (not released)
 - Second menu key `AltKeybind` (default F8 with no modifier) for keyboards without Scroll Lock; `None` turns it off.
 - Controller: hold L3+R3 about 1 s to open the menu (`PadMenu=No` turns it off).
