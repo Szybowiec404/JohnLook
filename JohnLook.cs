@@ -60,7 +60,8 @@ internal static class Profile {
 }
 public sealed class JohnLook : Script {
     static readonly string Root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"RDR2-Piec","JohnLook");
-    readonly Keys menuKey;
+    readonly Keys menuKey, altMenuKey;
+    bool padMenu;
     bool menuHeld;
     Action pendingMenuAction;
     int slot=1;
@@ -83,10 +84,10 @@ public sealed class JohnLook : Script {
     // Keep co-op types out of field metadata: this script can load before RDR2Coop.
     object verifyLook;
     public JohnLook() {
-        menuKey=ReadMenuKey();
+        (menuKey,altMenuKey,padMenu)=ReadControls();
         KeyDown+=Down;
         KeyUp+=(s,e)=>{
-            if(e.KeyCode==menuKey) menuHeld=false;
+            if(e.KeyCode==menuKey||e.KeyCode==altMenuKey) menuHeld=false;
             if(e.KeyCode==Keys.F8) held=false;
             if(e.KeyCode==Keys.PageDown) advanceHeld=false;
             if(e.KeyCode==Keys.PageUp) backHeld=false;
@@ -94,7 +95,8 @@ public sealed class JohnLook : Script {
         Tick+=Verify;
         Tick+=RunMenuAction;
         Tick+=AutoTick;
-        Log($"JohnLook 1.5.8 preview / menu={menuKey} / Ctrl+PageDown or Ctrl+PageUp / Ctrl+F8 capture, Shift+F8 apply, Ctrl+Shift+F8 undo");
+        if(padMenu) Tick+=PadTick;
+        Log($"JohnLook 1.5.9 preview / menu={menuKey} alt={altMenuKey} pad L3+R3={(padMenu?"on":"off")} / Ctrl+PageDown or Ctrl+PageUp / Ctrl+F8 capture, Shift+F8 apply, Ctrl+Shift+F8 undo");
         FirstRunStyle();
     }
     // A shipped or user-made Start.face becomes the active hair and beard style once; clothes are never touched here.
@@ -109,8 +111,11 @@ public sealed class JohnLook : Script {
             Log($"First run: start style ID={start.Signature():X8}");
         } catch(Exception ex) when(Recoverable(ex)) { Log("Start style skipped: "+ex.GetBaseException().Message); }
     }
-    static Keys ReadMenuKey() {
+    // [Controls] Keybind (default Scroll Lock), AltKeybind (default F8, for keyboards without Scroll Lock;
+    // "None" turns it off) and PadMenu (hold L3+R3 about 1 s on a controller; Yes by default).
+    static (Keys main,Keys alt,bool pad) ReadControls() {
         string path=Path.Combine(Root,"JohnLook.ini");
+        Keys main=Keys.Scroll, alt=Keys.F8; bool pad=true;
         try {
             Directory.CreateDirectory(Root);
             if(!File.Exists(path)){
@@ -118,7 +123,9 @@ public sealed class JohnLook : Script {
                 using var writer=new StreamWriter(stream);
                 writer.WriteLine("[Controls]");
                 writer.WriteLine("Keybind=ScrollLock");
-                return Keys.Scroll;
+                writer.WriteLine("AltKeybind=F8      ; second menu key for laptops without Scroll Lock, None = off");
+                writer.WriteLine("PadMenu=Yes        ; controller: hold L3+R3 about 1 s");
+                return (main,alt,pad);
             }
             bool controls=false;
             foreach(string raw in File.ReadLines(path)){
@@ -128,18 +135,43 @@ public sealed class JohnLook : Script {
                     continue;
                 }
                 int equals=line.IndexOf('=');
-                if(!controls || equals<0 || !line.Substring(0,equals).Trim().Equals("Keybind",StringComparison.OrdinalIgnoreCase))continue;
+                if(!controls || equals<0)continue;
+                string name=line.Substring(0,equals).Trim();
                 string value=line.Substring(equals+1).Split(new[]{";","#","//"},StringSplitOptions.None)[0].Trim();
-                if(value.Equals("ScrollLock",StringComparison.OrdinalIgnoreCase))return Keys.Scroll;
-                if(value.Length>0 && char.IsLetter(value[0]) &&
-                   Enum.TryParse<Keys>(value,true,out var key) && Enum.IsDefined(typeof(Keys),key))return key;
-                Log("Invalid [Controls] Keybind; using Scroll Lock.");
-                break;
+                if(name.Equals("Keybind",StringComparison.OrdinalIgnoreCase)) main=ParseKey(value,Keys.Scroll,"Keybind");
+                else if(name.Equals("AltKeybind",StringComparison.OrdinalIgnoreCase)) alt=ParseKey(value,Keys.F8,"AltKeybind");
+                else if(name.Equals("PadMenu",StringComparison.OrdinalIgnoreCase))
+                    pad=!(value.Equals("No",StringComparison.OrdinalIgnoreCase)||value.Equals("Off",StringComparison.OrdinalIgnoreCase)||value=="0"||value.Equals("false",StringComparison.OrdinalIgnoreCase));
             }
         } catch(Exception ex) when(Recoverable(ex)){
             Log("Menu configuration could not be read: "+ex.GetBaseException().Message);
         }
-        return Keys.Scroll;
+        if(alt==main) alt=Keys.None;
+        return (main,alt,pad);
+    }
+    internal static Keys ParseKey(string value,Keys fallback,string name) {
+        if(value.Equals("ScrollLock",StringComparison.OrdinalIgnoreCase))return Keys.Scroll;
+        if(value.Equals("None",StringComparison.OrdinalIgnoreCase)||value.Equals("Off",StringComparison.OrdinalIgnoreCase))return Keys.None;
+        if(value.Length>0 && char.IsLetter(value[0]) &&
+           Enum.TryParse<Keys>(value,true,out var key) && Enum.IsDefined(typeof(Keys),key) && key!=Keys.None)return key;
+        Log($"Invalid [Controls] {name}={value}; using {fallback}.");
+        return fallback;
+    }
+
+    // Controller: L3 (INPUT_DUCK) + R3 (INPUT_LOOK_BEHIND) held together ~1 s opens the menu once per hold.
+    const uint PadDuck=0xDB096B85, PadLookBehind=0x9959A6F0;
+    long padSince; bool padFired;
+    static bool PadHeld(uint input) => PAD.IS_CONTROL_PRESSED(0,input) || PAD.IS_DISABLED_CONTROL_PRESSED(0,input);
+    void PadTick(object sender,EventArgs e) {
+        try {
+            if(PAD.IS_USING_KEYBOARD_AND_MOUSE(0) || !(PadHeld(PadDuck) && PadHeld(PadLookBehind))) { padSince=0; padFired=false; return; }
+            long now=Environment.TickCount64;
+            if(padSince==0) padSince=now;
+            if(padFired || now-padSince<900) return;
+            padFired=true;
+            Log("Menu requested with controller L3+R3");
+            OpenMenu();
+        } catch(Exception ex) when(Recoverable(ex)) { padMenu=false; Log("Controller menu disabled: "+ex.GetBaseException().Message); }
     }
 
     // Co-op's PickList closes before running a row; JohnLook reopens on the same row until B/Esc.
@@ -188,7 +220,7 @@ public sealed class JohnLook : Script {
                 :"Use Appear as: John Marston and stand on foot to wear an outfit.";
             pick.GetMethod("Open",BindingFlags.Public|BindingFlags.Static).Invoke(null,
                 new object[]{"JohnLook",rows,(Action)(()=>reopenRow=-1),hint,0,null,Math.Max(0,Math.Min(start,rows.Count-1))});
-            Log($"Menu opened with {menuKey}");
+            Log("Menu opened");
         } catch(Exception ex) when(Recoverable(ex)){
             Say("Menu unavailable: "+ex.GetBaseException().Message);
         }
@@ -548,7 +580,7 @@ public sealed class JohnLook : Script {
     }
 
     void Down(object sender,KeyEventArgs e) {
-        if(e.KeyCode==menuKey && !e.Control && !e.Shift && !e.Alt){
+        if((e.KeyCode==menuKey||(altMenuKey!=Keys.None&&e.KeyCode==altMenuKey)) && !e.Control && !e.Shift && !e.Alt){
             if(!menuHeld){
                 menuHeld=true;
                 OpenMenu();

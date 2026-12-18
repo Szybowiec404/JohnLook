@@ -1,5 +1,9 @@
 # JohnLook changelog
 
+## 1.5.9 Preview (not released)
+- Second menu key `AltKeybind` (default F8 with no modifier) for keyboards without Scroll Lock; `None` turns it off.
+- Controller: hold L3+R3 about 1 s to open the menu (`PadMenu=No` turns it off).
+
 ## 1.5.8 Preview (not released)
 - Hair and beard styles can be saved as the real John (barber on an epilogue save), not only as John in Co-op.
 - Saving a Motherhood face while a style is active tells the player that the style takes priority.

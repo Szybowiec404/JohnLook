@@ -82,6 +82,14 @@ static class DryTest {
         var twoHeads=new Appearance{Model=s4.Model,Tags=s4.Tags.Concat(new[]{face.Tags.First(t=>t.Drawable==0xC266C5FA)}).ToList()};
         try{withFace(twoHeads,face);Check(false,"two heads: merge refused");}
         catch(TargetInvocationException e){Check(e.InnerException is InvalidDataException,"two heads: merge refused");}
+
+        // 1.5.9 menu keys: ParseKey(value,fallback,name). Only valid inputs here (invalid ones log to the real JohnLook.log).
+        var parseKey=jl.GetMethod("ParseKey",S);
+        string Key(string v,string fb)=>parseKey.Invoke(null,new object[]{v,Enum.Parse(parseKey.GetParameters()[1].ParameterType,fb),"Test"}).ToString();
+        Check(Key("ScrollLock","F8")=="Scroll","menu key: ScrollLock alias");
+        Check(Key("f8","Scroll")=="F8","menu key: F8, case ignored");
+        Check(Key("Insert","F8")=="Insert","menu key: named key");
+        Check(Key("None","F8")=="None"&&Key("off","F8")=="None","menu key: None/Off turns the second key off");
         Console.WriteLine(fails==0?"ALL PASS":$"{fails} FAILED");
         return fails;
     }
