@@ -82,6 +82,7 @@ internal sealed class MenuState {
     public bool[] Styles=new bool[4]; public int StyleSlot=1;
     public int Presets;
     public string Pad="D-pad down";
+    public bool Graphic;                       // 1.5.14: [Controls] Gui=Graphic (drawn panel) or List (Co-op's list)
 }
 internal static class MenuTabs {
     public static readonly string[] Names={"Character","Outfits","Hair","Settings"};
@@ -142,6 +143,7 @@ internal static class MenuTabs {
             r.Add(($"Automatic companion face (Online): {(s.CompanionAuto?"On":"Off")}","cauto"));
             r.Add(($"Companion skin on the Online body: {(s.CompanionBody?"On":"Off")} (experimental)","cskin"));
             r.Add(($"Controller shortcut: {s.Pad}","pad"));
+            r.Add(($"Menu style: {(s.Graphic?"Graphic":"List")}","gui"));
             break;
         }
         return r;
@@ -152,12 +154,89 @@ internal static class MenuTabs {
           :s.Who==Who.Charles||s.Who==Who.Sadie?"Change clothes with F10 > Appear as outfits, then save. B/Esc closes."
           :"B/Esc closes.",
         2=>s.Who==Who.John?"Stand on foot as John. B/Esc closes.":"B/Esc closes.",
-        _=>"Saved for this session; the controller shortcut is saved to JohnLook.ini. B/Esc closes."};
+        _=>"Saved for this session; the controller shortcut and the menu style are saved to JohnLook.ini. B/Esc closes."};
     public static string NextPad(string current){
         int i=Array.FindIndex(PadMenus,p=>p.Equals(current,StringComparison.OrdinalIgnoreCase));
         return PadMenus[(i+1)%PadMenus.Length];
     }
     public static string PadLabel(string v)=>v.ToLowerInvariant() switch{"rbdown"=>"RB+D-pad down","select"=>"View/Select","l3r3"=>"L3+R3","no"=>"Off",_=>"D-pad down"};
+}
+// ---- 1.5.14 graphic menu ([Controls] Gui=Graphic): layout and navigation, pure (DryTest). The rows are MenuTabs.Rows,
+// the same as the list's; the panel only draws them differently and stays open across actions (nothing to reopen).
+internal enum GuiCmd { Up, Down, TabLeft, TabRight }
+internal static class GuiModel {
+    public const int Visible=9;                // rows on screen; the list scrolls past that
+    public static readonly string[] Tiles={"Arthur","John","Charles","Sadie","Man","Woman"};   // MenuTabs.Characters order
+    public static bool ParseGraphic(string v)=>(v??"").Split(new[]{";","#","//"},StringSplitOptions.None)[0].Trim().Equals("Graphic",StringComparison.OrdinalIgnoreCase);
+    public static int Tile(Who w)=>Array.FindIndex(MenuTabs.Characters,c=>c.who==w);
+    // One step of the panel: Up/Down wrap in the tab, LB/RB change the tab and go to its first row.
+    public static (int tab,int sel) Step(int tab,int sel,int count,GuiCmd c)=>c switch{
+        GuiCmd.Up=>(tab,count<=0?0:(sel-1+count)%count),
+        GuiCmd.Down=>(tab,count<=0?0:(sel+1)%count),
+        GuiCmd.TabLeft=>(MenuTabs.Step(tab,-1),0),
+        _=>(MenuTabs.Step(tab,1),0)};
+    // The first row on screen: the selection kept in the middle where it can be.
+    public static int First(int sel,int count,int visible=Visible)=>Math.Max(0,Math.Min(sel-visible/2,count-visible));
+    // A row's label as the panel shows it: the text on the left, a short status on the right.
+    public static (string text,string tag) Split(int tab,string label){
+        string text=label??"", tag="";
+        void Add(string t){ tag=tag.Length==0?t:tag+", "+t; }
+        if(text.EndsWith(" is empty")){ text=text.Substring(0,text.Length-9); Add("empty"); }
+        if(text.Contains(" (selected)")){ text=text.Replace(" (selected)",""); tag=tag.Length==0?"selected":"selected, "+tag; }
+        if(text.EndsWith(" (now)")){ text=text.Substring(0,text.Length-6); Add("now"); }
+        if(tab==3){
+            int c=text.LastIndexOf(": ");
+            if(c>0){
+                string value=text.Substring(c+2), extra="";
+                int p=value.IndexOf(" (");
+                if(p>0){ extra=value.Substring(p); value=value.Substring(0,p); }
+                text=text.Substring(0,c)+extra; Add(value);
+            }
+        }
+        return (text,tag);
+    }
+    // Which saved file a row is about, for the preview line: ("john"|"style"|"companion", slot) or (null, 0).
+    public static (string kind,int n) PreviewOf(string id){
+        int c=(id??"").IndexOf(':');
+        string k=c<0?id:id.Substring(0,c);
+        int n=c>=0&&int.TryParse(id.Substring(c+1),out int v)?v:0;
+        return k switch{"wear" or "slot"=>("john",n),"style" or "styleslot"=>("style",n),"cwear" or "csave"=>("companion",n),_=>(null,0)};
+    }
+    // A label cut to the row's width (the game's text runs past the panel otherwise); the preview line has it whole.
+    public static string Fit(string text,int max)=>text==null||text.Length<=max?text??"":text.Substring(0,Math.Max(0,max-3)).TrimEnd()+"...";
+    public static List<string> Wrap(string text,int width){
+        var lines=new List<string>(); var line="";
+        foreach(var w in (text??"").Split(' ')){
+            if(line.Length>0&&line.Length+1+w.Length>width){ lines.Add(line); line=""; }
+            line=line.Length==0?w:line+" "+w;
+        }
+        if(line.Length>0) lines.Add(line);
+        return lines;
+    }
+}
+// Co-op's own screen drawing (RDR2Coop.Mod.Ui: text kept alive in unmanaged memory, so it doesn't flicker; the 16:9 grid
+// on wide screens), found once by reflection. Missing members: Ready stays false and the menu stays a list.
+internal static class CoopUi {
+    static MethodInfo box, text, centered, sprite;
+    public static bool Ready { get; private set; }
+    public static string Bind(){
+        if(Ready) return null;
+        try{
+            var ui=typeof(RDR2Coop.Mod.CoopScript).Assembly.GetType("RDR2Coop.Mod.Ui",true);
+            const BindingFlags S=BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic;
+            var c=typeof(System.Drawing.Color);
+            box=ui.GetMethod("Box",S,null,new[]{typeof(float),typeof(float),typeof(float),typeof(float),c},null);
+            text=ui.GetMethod("TextAt",S,null,new[]{typeof(string),typeof(float),typeof(float),typeof(float),c,typeof(string)},null);
+            centered=ui.GetMethod("Centered",S,null,new[]{typeof(bool)},null);
+            sprite=ui.GetMethod("Sprite",S,null,new[]{typeof(string),typeof(string),typeof(float),typeof(float),typeof(float),typeof(float),c},null);
+            if(box==null||text==null) return "Co-op Ui.Box/TextAt not found";
+            Ready=true; return null;
+        }catch(Exception ex){ return ex.GetBaseException().Message; }
+    }
+    public static void Box(float x,float y,float w,float h,System.Drawing.Color c)=>box.Invoke(null,new object[]{x,y,w,h,c});
+    public static void Text(string s,float x,float y,float scale,System.Drawing.Color c,string font=null)=>text.Invoke(null,new object[]{s,x,y,scale,c,font});
+    public static void Centered(bool on){ centered?.Invoke(null,new object[]{on}); }
+    public static bool Sprite(string dict,string name,float x,float y,float w,float h,System.Drawing.Color c)=>sprite!=null&&(bool)sprite.Invoke(null,new object[]{dict,name,x,y,w,h,c});
 }
 public sealed class JohnLook : Script {
     static readonly string Root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"RDR2-Piec","JohnLook");
@@ -199,7 +278,8 @@ public sealed class JohnLook : Script {
         Tick+=CompanionTick;
         Tick+=PadTick;   // checks padMenu: the Settings tab can turn it on
         Tick+=TabTick;
-        Log($"JohnLook 1.5.13 preview / menu={menuKey} alt={altMenuKey} pad={(padMenu?padName:"off")} / Ctrl+PageDown or Ctrl+PageUp / Ctrl+F8 capture, Shift+F8 apply, Ctrl+Shift+F8 undo");
+        Tick+=GuiTick;   // 1.5.14 graphic panel: draws and reads the pad only while it is open
+        Log($"JohnLook 1.5.14 preview / gui={(gui?"Graphic":"List")} / menu={menuKey} alt={altMenuKey} pad={(padMenu?padName:"off")} / Ctrl+PageDown or Ctrl+PageUp / Ctrl+F8 capture, Shift+F8 apply, Ctrl+Shift+F8 undo");
         FirstRunStyle();
     }
     // A shipped or user-made Start.face becomes the active hair and beard style once; clothes are never touched here.
@@ -228,6 +308,7 @@ public sealed class JohnLook : Script {
                 writer.WriteLine("Keybind=ScrollLock");
                 writer.WriteLine("AltKeybind=F8      ; second menu key for laptops without Scroll Lock, None = off");
                 writer.WriteLine("PadMenu=DpadDown   ; controller, hold ~1 s: DpadDown, RBDown (RB+D-pad down), Select, L3R3, No");
+                writer.WriteLine("Gui="+GuiNote(false));
                 return (main,alt,pad);
             }
             bool controls=false;
@@ -245,6 +326,7 @@ public sealed class JohnLook : Script {
                 else if(name.Equals("AltKeybind",StringComparison.OrdinalIgnoreCase)) alt=ParseKey(value,Keys.F8,"AltKeybind");
                 else if(name.Equals("PadMenu",StringComparison.OrdinalIgnoreCase))
                     pad=SetPadCombo(value);
+                else if(name.Equals("Gui",StringComparison.OrdinalIgnoreCase)) gui=GuiModel.ParseGraphic(value);
             }
         } catch(Exception ex) when(Recoverable(ex)){
             Log("Menu configuration could not be read: "+ex.GetBaseException().Message);
@@ -283,6 +365,7 @@ public sealed class JohnLook : Script {
     void PadTick(object sender,EventArgs e) {
         try {
             if(!padMenu || PAD.IS_USING_KEYBOARD_AND_MOUSE(0) || !padCombo.All(g=>g.Any(PadHeld))) { padSince=0; padFired=false; return; }
+            if(guiOpen) { padSince=0; padFired=true; return; }   // D-pad down held to scroll the panel must not reopen it
             long now=Environment.TickCount64;
             if(padSince==0) padSince=now;
             if(padFired || now-padSince<1000) return;
@@ -315,6 +398,11 @@ public sealed class JohnLook : Script {
                 Log("Menu key received while another Co-op menu was open");
                 return;
             }
+            if(gui){
+                string why=CoopUi.Bind();
+                if(why==null){ OpenGui(start); return; }
+                gui=false; Say("Graphic menu unavailable, using the list ("+why+")");   // this session only; the ini keeps the choice
+            }
             var rows=new List<(string,Action)>();
             var state=ReadState();
             foreach(var (label,id) in MenuTabs.Rows(tab,state)){ int row=rows.Count; var act=RowAction(id,state); rows.Add((label,act==null?(Action)(()=>OpenMenu(row,true)):Keep(row,act))); }
@@ -332,7 +420,7 @@ public sealed class JohnLook : Script {
     int tab;
     static string padSetting="DpadDown";
     MenuState ReadState(){
-        var s=new MenuState{Slot=slot,StyleSlot=styleSlot,Auto=auto,CompanionAuto=companionAuto,CompanionBody=companionBody,Pad=MenuTabs.PadLabel(padMenu?padSetting:"No")};
+        var s=new MenuState{Slot=slot,StyleSlot=styleSlot,Auto=auto,CompanionAuto=companionAuto,CompanionBody=companionBody,Pad=MenuTabs.PadLabel(padMenu?padSetting:"No"),Graphic=gui};
         int p=PLAYER.PLAYER_PED_ID();
         uint m=p!=0&&ENTITY.DOES_ENTITY_EXIST(p)?ENTITY.GET_ENTITY_MODEL(p):0;
         bool swapped=Status<bool>("SelfLook","Swapped");
@@ -374,6 +462,7 @@ public sealed class JohnLook : Script {
             case "cauto": return ()=>companionAuto=!companionAuto;
             case "cskin": return ()=>pendingMenuAction=()=>{companionBody=!companionBody;uint o=ENTITY.GET_ENTITY_MODEL(PLAYER.PLAYER_PED_ID());if(Profile.CompanionFor(o)!=0&&File.Exists(ActivePath(o)))ApplyCompanion(true);};
             case "pad": return ()=>NextPadMenu();
+            case "gui": return ()=>SetGui(!gui);
             default: return null;
         }
     }
@@ -394,21 +483,26 @@ public sealed class JohnLook : Script {
     }
     void NextPadMenu(){
         string next=MenuTabs.NextPad(padMenu?padSetting:"No");
+        WriteControl("PadMenu",next+"   ; controller, hold ~1 s: DpadDown, RBDown, Select, L3R3, No");
+        padMenu=SetPadCombo(next); padSetting=padMenu?next:padSetting;
+        Log($"Controller shortcut: {MenuTabs.PadLabel(next)}");
+    }
+    // One [Controls] value written in place (the old file kept as JohnLook.ini.bak); other lines untouched.
+    static void WriteControl(string key,string valueAndNote){
         try{
             string path=Path.Combine(Root,"JohnLook.ini");
             var lines=File.Exists(path)?File.ReadAllLines(path).ToList():new List<string>{"[Controls]"};
             bool controls=false, done=false;
             for(int i=0;i<lines.Count&&!done;i++){
                 string l=lines[i].Trim();
-                if(l.StartsWith("[")){ if(controls){ lines.Insert(i,"PadMenu="+next); done=true; } controls=l.Equals("[Controls]",StringComparison.OrdinalIgnoreCase); continue; }
-                if(controls&&l.StartsWith("PadMenu",StringComparison.OrdinalIgnoreCase)&&l.Contains('=')){ lines[i]="PadMenu="+next+"   ; controller, hold ~1 s: DpadDown, RBDown, Select, L3R3, No"; done=true; }
+                if(l.StartsWith("[")){ if(controls){ lines.Insert(i,key+"="+valueAndNote); done=true; } controls=l.Equals("[Controls]",StringComparison.OrdinalIgnoreCase); continue; }
+                int eq=l.IndexOf('=');
+                if(controls&&eq>0&&l.Substring(0,eq).Trim().Equals(key,StringComparison.OrdinalIgnoreCase)){ lines[i]=key+"="+valueAndNote; done=true; }
             }
-            if(!done){ if(!controls) lines.Add("[Controls]"); lines.Add("PadMenu="+next); }
+            if(!done){ if(!controls) lines.Add("[Controls]"); lines.Add(key+"="+valueAndNote); }
             if(File.Exists(path))File.Copy(path,path+".bak",true);
             File.WriteAllLines(path,lines);
-        }catch(Exception ex) when(Recoverable(ex)){ Log("PadMenu not saved: "+ex.GetBaseException().Message); }
-        padMenu=SetPadCombo(next); padSetting=padMenu?next:padSetting;
-        Log($"Controller shortcut: {MenuTabs.PadLabel(next)}");
+        }catch(Exception ex) when(Recoverable(ex)){ Log(key+" not saved: "+ex.GetBaseException().Message); }
     }
     bool OurListOpen(){ try{ return ourList!=null&&ReferenceEquals(CurrentList(),ourList); }catch(Exception ex) when(Recoverable(ex)){ return false; } }
     void SwitchTab(int by){
@@ -423,6 +517,211 @@ public sealed class JohnLook : Script {
         else if(PAD.IS_DISABLED_CONTROL_JUST_PRESSED(0,FrontendRBTab))SwitchTab(1);
     }
 
+    // ---- 1.5.14 graphic panel ([Controls] Gui=Graphic) ----
+    // Drawn every frame with Co-op's Ui while open; the same MenuTabs rows and RowAction as the list. Actions run in
+    // place and the panel refreshes (no close/reopen, so nothing can flicker). The game's controls are off only while it
+    // is open and for 250 ms after B/Esc (so that press doesn't also reach the game).
+    static bool gui;
+    static string GuiNote(bool g)=>(g?"Graphic":"List")+"       ; menu: List (Co-op's list) or Graphic (drawn panel: tabs, characters, slot preview)";
+    bool guiOpen, guiDirty;
+    int guiSel, guiHeldDir, guiPreviewFor=-1;
+    long guiRefreshAt, guiSuppressUntil, guiRepeatAt, guiHiddenSince, guiReadyAt, guiListAt;
+    int guiListRow=-1;
+    List<(string label,string id)> guiRows=new();
+    List<Action> guiActs=new();
+    MenuState guiState=new();
+    string guiPreview="";
+    static readonly uint FeUp=Profile.Joaat("INPUT_FRONTEND_UP"), FeDown=Profile.Joaat("INPUT_FRONTEND_DOWN"), FeLeft=Profile.Joaat("INPUT_FRONTEND_LEFT"),
+        FeRight=Profile.Joaat("INPUT_FRONTEND_RIGHT"), FeAccept=Profile.Joaat("INPUT_FRONTEND_ACCEPT"), FeCancel=Profile.Joaat("INPUT_FRONTEND_CANCEL");
+
+    void SetGui(bool on){
+        WriteControl("Gui",GuiNote(on));
+        gui=on;
+        Log("Menu style: "+(on?"Graphic":"List"));
+        // From the list, its Keep() reopens through OpenMenu, which now opens the panel; from the panel, open the list here.
+        // The list opens 150 ms later: Co-op reads the Enter or A that chose this row in its own tick, and must find no list.
+        if(!on&&guiOpen){ int row=guiSel; CloseGui("menu style List",false); guiListRow=row; guiListAt=Environment.TickCount64+150; }
+    }
+    void OpenGui(int start){
+        bool was=guiOpen;
+        guiOpen=true; guiSel=start; guiHeldDir=0; guiHiddenSince=0;
+        if(!was) guiReadyAt=Environment.TickCount64+200;   // the press that opened it (the list's Enter or A) is not a choice here
+        RefreshGui(Environment.TickCount64);
+        if(!was) Log($"Menu opened (graphic, {MenuTabs.Names[tab]}, {guiState.Who})");
+    }
+    void CloseGui(string why,bool suppress=true){
+        if(!guiOpen) return;
+        guiOpen=false; guiHeldDir=0;
+        if(suppress) guiSuppressUntil=Environment.TickCount64+250;
+        Log("Menu closed (graphic: "+why+")");
+    }
+    void RefreshGui(long now){
+        guiState=ReadState();
+        guiRows=MenuTabs.Rows(tab,guiState);
+        guiActs=guiRows.Select(r=>RowAction(r.id,guiState)).ToList();
+        guiSel=Math.Max(0,Math.Min(guiSel,guiRows.Count-1));
+        guiDirty=false; guiRefreshAt=now+750; guiPreviewFor=-1;   // Play as takes a moment: the panel follows it
+    }
+    void GuiStep(GuiCmd c){
+        var (t,s)=GuiModel.Step(tab,guiSel,guiRows.Count,c);
+        bool newTab=t!=tab;
+        tab=t; guiSel=s; guiPreviewFor=-1;
+        if(newTab) RefreshGui(Environment.TickCount64);
+    }
+    void GuiAccept(){
+        if(guiSel<0||guiSel>=guiActs.Count||guiActs[guiSel]==null) return;   // a note: its full text is in the preview
+        guiActs[guiSel]();
+        guiDirty=true;
+    }
+    bool GuiKey(KeyEventArgs e){
+        if(e.Control||e.Alt) return false;
+        if(Environment.TickCount64<guiReadyAt) return e.KeyCode==Keys.Enter||e.KeyCode==Keys.Space;
+        switch(e.KeyCode){
+            case Keys.Up: GuiStep(GuiCmd.Up); return true;
+            case Keys.Down: GuiStep(GuiCmd.Down); return true;
+            case Keys.Q: case Keys.Left: GuiStep(GuiCmd.TabLeft); return true;
+            case Keys.E: case Keys.Right: GuiStep(GuiCmd.TabRight); return true;
+            case Keys.Enter: case Keys.Space: GuiAccept(); return true;
+            case Keys.Escape: case Keys.Back: CloseGui("Esc"); return true;
+        }
+        if(e.KeyCode==menuKey||(altMenuKey!=Keys.None&&e.KeyCode==altMenuKey)){ if(!menuHeld){ menuHeld=true; CloseGui("menu key"); } return true; }
+        return false;
+    }
+    void GuiPad(long now){
+        if(PAD.IS_USING_KEYBOARD_AND_MOUSE(0)||now<guiReadyAt){ guiHeldDir=0; return; }
+        static bool Just(uint i)=>PAD.IS_DISABLED_CONTROL_JUST_PRESSED(0,i);
+        if(Just(FeCancel)){ CloseGui("B"); return; }
+        if(Just(FeAccept)){ GuiAccept(); return; }
+        if(Just(FrontendLB)||Just(FeLeft)){ GuiStep(GuiCmd.TabLeft); return; }
+        if(Just(FrontendRBTab)||Just(FeRight)){ GuiStep(GuiCmd.TabRight); return; }
+        int dir=Just(FeUp)?-1:Just(FeDown)?1:0;
+        if(dir!=0){ guiHeldDir=dir; guiRepeatAt=now+400; GuiStep(dir<0?GuiCmd.Up:GuiCmd.Down); return; }
+        if(guiHeldDir==0) return;   // a hold counts only from a press seen here (the D-pad down that opened the panel doesn't scroll)
+        if(!PAD.IS_DISABLED_CONTROL_PRESSED(0,guiHeldDir<0?FeUp:FeDown)) guiHeldDir=0;
+        else if(now>=guiRepeatAt){ guiRepeatAt=now+110; GuiStep(guiHeldDir<0?GuiCmd.Up:GuiCmd.Down); }
+    }
+    string GuiBlocked(){
+        if(HUD.IS_PAUSE_MENU_ACTIVE()) return "pause menu";
+        int p=PLAYER.PLAYER_PED_ID();
+        if(p==0||ENTITY.IS_ENTITY_DEAD(p)) return "player dead";
+        if(Status<bool>("MissionProbe","InMissionScene")) return "mission scene";
+        if((bool)Mod("PickList").GetProperty("IsOpen").GetValue(null)) return "another Co-op menu";
+        return null;
+    }
+    void GuiTick(object sender,EventArgs e){
+        long now=Environment.TickCount64;
+        if(!guiOpen){
+            if(now<guiSuppressUntil) PAD.DISABLE_ALL_CONTROL_ACTIONS(0);
+            if(guiListRow>=0&&now>=guiListAt){ int row=guiListRow; guiListRow=-1; OpenMenu(row); }
+            return;
+        }
+        try{
+            string why=GuiBlocked();
+            if(why!=null){ CloseGui(why,false); return; }
+            PAD.DISABLE_ALL_CONTROL_ACTIONS(0);
+            if(CAM.IS_SCREEN_FADED_OUT()||CAM.IS_SCREEN_FADING_OUT()){   // a model swap's fade: hidden, back after it
+                if(guiHiddenSince==0) guiHiddenSince=now;
+                else if(now-guiHiddenSince>8000) CloseGui("screen transition",false);
+                return;
+            }
+            guiHiddenSince=0;
+            if(guiDirty||now>=guiRefreshAt) RefreshGui(now);
+            GuiPad(now);
+            if(guiOpen) DrawGui();
+        }catch(Exception ex) when(Recoverable(ex)){
+            guiOpen=false; gui=false;   // this session: the list (the ini keeps Graphic)
+            try{ CoopUi.Centered(false); }catch(Exception f) when(Recoverable(f)){ }
+            Log("Graphic menu error "+ex);
+            Say("Graphic menu failed, the list is used: "+ex.GetBaseException().Message);
+        }
+    }
+
+    static System.Drawing.Color C(int a,int r,int g,int b)=>System.Drawing.Color.FromArgb(a,r,g,b);
+    // RDR2 menu look: near-black panels, off-white serif text, the game's red for the selection and the active tab.
+    static readonly System.Drawing.Color GBg=C(228,10,10,10), GBand=C(232,24,22,21), GList=C(205,0,0,0), GRed=C(255,186,34,31),
+        GSel=C(225,58,55,50), GInk=C(255,237,233,223), GWhite=C(255,255,255,255), GDim=C(255,150,145,135), GGold=C(255,214,174,72),
+        GTile=C(230,40,38,35), GTileOn=C(240,150,28,26), GRule=C(220,90,85,78);
+    const float GX=40f, GY=60f, GW=540f, GRowH=30f;
+    static string WhoLabel(MenuState s)=>s.Who switch{Who.OnlineMan=>"Online man",Who.OnlineWoman=>"Online woman",Who.Other=>"another character",_=>s.Who.ToString()}
+        +(s.Who==Who.John&&s.OwnJohn?" (story)":"");
+    void DrawGui(){
+        var s=guiState; bool kb=PAD.IS_USING_KEYBOARD_AND_MOUSE(0);
+        CoopUi.Centered(true);
+        try{
+            float y=GY;
+            CoopUi.Box(GX,y,GW,46f,GBg);
+            CoopUi.Text("JohnLook",GX+16f,y+4f,0.62f,GWhite,"$title");
+            CoopUi.Text("Playing as "+WhoLabel(s),GX+GW-230f,y+15f,0.30f,GDim);
+            y+=46f; CoopUi.Box(GX,y,GW,2f,GRed); y+=2f;
+
+            CoopUi.Box(GX,y,GW,34f,GBand);
+            CoopUi.Text(kb?"Q":"LB",GX+12f,y+8f,0.30f,GDim);
+            CoopUi.Text(kb?"E":"RB",GX+GW-32f,y+8f,0.30f,GDim);
+            float tw=(GW-92f)/MenuTabs.Names.Length;
+            for(int i=0;i<MenuTabs.Names.Length;i++){
+                float tx=GX+46f+i*tw; string n=MenuTabs.Names[i].ToUpperInvariant();
+                CoopUi.Text(n,tx+Math.Max(4f,(tw-n.Length*8.4f)/2f),y+7f,0.34f,i==tab?GWhite:GDim,"$title");
+                if(i==tab) CoopUi.Box(tx+8f,y+30f,tw-16f,3f,GRed);
+            }
+            y+=34f;
+
+            CoopUi.Box(GX,y,GW,52f,GBg);
+            int cur=GuiModel.Tile(s.Who);
+            float tile=(GW-24f-5*6f)/GuiModel.Tiles.Length;
+            for(int i=0;i<GuiModel.Tiles.Length;i++){
+                float tx=GX+12f+i*(tile+6f); string n=GuiModel.Tiles[i];
+                CoopUi.Box(tx,y+9f,tile,34f,i==cur?GTileOn:GTile);
+                if(i==cur) CoopUi.Box(tx,y+40f,tile,3f,GWhite);
+                CoopUi.Text(n,tx+Math.Max(3f,(tile-n.Length*7.6f)/2f),y+16f,0.30f,i==cur?GWhite:GInk);
+            }
+            y+=52f;
+
+            int count=guiRows.Count, first=GuiModel.First(guiSel,count), shown=Math.Min(GuiModel.Visible,count);
+            float listH=shown*GRowH+10f;
+            CoopUi.Box(GX,y,GW,listH,GList);
+            for(int k=0;k<shown;k++){
+                int i=first+k; float ry=y+5f+k*GRowH; bool on=i==guiSel, note=guiActs[i]==null;
+                var (text,tag)=GuiModel.Split(tab,guiRows[i].label);
+                if(on){ CoopUi.Box(GX,ry,GW,GRowH,GSel); CoopUi.Box(GX,ry,4f,GRowH,GRed); }
+                CoopUi.Text(GuiModel.Fit(text,tag.Length>0?46:62),GX+18f,ry+5f,0.35f,note?GDim:on?GWhite:GInk,"$body");
+                if(tag.Length>0) CoopUi.Text(tag.ToUpperInvariant(),GX+GW-150f,ry+8f,0.28f,tag.Contains("empty")||tag=="Off"?GDim:GGold);
+            }
+            y+=listH;
+
+            CoopUi.Box(GX,y,GW,1f,GRule);
+            CoopUi.Box(GX,y+1f,GW,56f,GBand);
+            var lines=GuiModel.Wrap(Preview(),68);
+            for(int k=0;k<Math.Min(2,lines.Count);k++) CoopUi.Text(lines[k],GX+16f,y+8f+k*22f,0.30f,GInk);
+            if(count>GuiModel.Visible) CoopUi.Text($"{guiSel+1}/{count}",GX+GW-60f,y+8f,0.28f,GDim);
+            y+=57f;
+
+            CoopUi.Box(GX,y,GW,30f,GBg);
+            CoopUi.Text(kb?"Enter  Select     Esc  Back     Q / E  Tabs     Up / Down  Move"
+                          :"A  Select     B  Back     LB / RB  Tabs     D-pad  Move",GX+16f,y+7f,0.29f,GDim);
+        } finally { CoopUi.Centered(false); }
+    }
+    // The line under the list: the selected slot's file (pieces, ID, when saved), a note's full text, or the tab's hint.
+    string Preview(){
+        int key=tab*1000+guiSel;
+        if(guiPreviewFor==key) return guiPreview;
+        guiPreviewFor=key; guiPreview="";
+        if(guiRows.Count==0) return guiPreview;
+        var (label,id)=guiRows[guiSel];
+        var (kind,n)=GuiModel.PreviewOf(id);
+        uint worn=ENTITY.GET_ENTITY_MODEL(PLAYER.PLAYER_PED_ID());
+        string path=kind switch{
+            "john"=>Path.Combine(Root,n==1?"John.look":$"John-{n}.look"),
+            "style"=>StyleSlotPath(n),
+            "companion"=>Profile.CompanionName(worn)!=null?CompanionPath(worn,n):null,
+            _=>null};
+        if(path==null) return guiPreview=guiActs[guiSel]==null?label:MenuTabs.Hint(tab,guiState);
+        if(!File.Exists(path)) return guiPreview=$"Slot {n} is empty. "+(kind=="style"?"Select it, then save the current hair & beard.":"Select it, then save the current outfit.");
+        try{
+            var a=Profile.Read(path);
+            return guiPreview=$"Slot {n}: {a.Tags.Count} pieces, ID {a.Signature():X8}, saved {File.GetLastWriteTime(path).ToString("d MMM HH:mm",System.Globalization.CultureInfo.InvariantCulture)}";
+        }catch(Exception ex) when(Recoverable(ex)){ return guiPreview=$"Slot {n} can't be read: {ex.GetBaseException().Message}"; }
+    }
+
     void QueueOutfit(int selected) {
         pendingMenuAction=()=>{
             slot=selected;
@@ -434,6 +733,7 @@ public sealed class JohnLook : Script {
         var action=pendingMenuAction;
         pendingMenuAction=null;
         action?.Invoke();
+        if(action!=null&&guiOpen)guiDirty=true;   // the panel shows the action's result (it never closed)
         if(reopenRow<0||action==null)return;
         int row=reopenRow;
         reopenRow=-1;
@@ -942,6 +1242,7 @@ public sealed class JohnLook : Script {
     }
 
     void Down(object sender,KeyEventArgs e) {
+        if(guiOpen && GuiKey(e)) return;
         if((e.KeyCode==Keys.Q||e.KeyCode==Keys.E||e.KeyCode==Keys.Left||e.KeyCode==Keys.Right) && !e.Control && !e.Alt && OurListOpen()){
             SwitchTab(e.KeyCode==Keys.Q||e.KeyCode==Keys.Left?-1:1);
             return;

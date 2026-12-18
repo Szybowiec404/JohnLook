@@ -1,5 +1,10 @@
 # JohnLook changelog
 
+## 1.5.14 Preview (not released): graphic menu (option)
+- `[Controls] Gui=Graphic` draws the menu as a panel in the style of the game's menus: the four tabs across the top (LB/RB, Q/E or Left/Right), the six characters as tiles with the one worn now marked, the rows with their status on the right (now, selected, empty, On/Off), and a preview line for the selected slot (pieces, ID, when saved) or a notes full text. `Gui=List` (default for now) keeps 1.5.13's list. Settings > Menu style switches between them and saves it.
+- The panel uses the same tabs and actions as the list. It stays open after a choice and refreshes in place, so nothing closes and reopens. The game's controls are off only while it is open (and for a quarter second after B/Esc). It closes with B/Esc or the menu key, and by itself for the pause menu, death, a mission scene or another Co-op menu.
+- Drawn with Co-op's own screen text, which does not flicker. If that is missing, the list is used and JohnLook says why.
+
 ## 1.5.13 Preview (not released): tabs
 - The menu has four tabs, switched with LB/RB on a controller and Q/E or Left/Right on the keyboard, in the same list (no flicker): **Character** (Play as Arthur, John, Charles, Sadie, Online man, Online woman through Co-op Appear as; Be Charles / Sadie on an Online body), **Outfits** (John 1-5, Charles/Sadie 1-3 with Capture face, Co-op preset outfits for other characters), **Hair** (John's styles), **Settings** (face repair, companion face, companion skin, controller shortcut).
 - Keys and ini unchanged; the controller shortcut chosen in Settings is written to `[Controls] PadMenu` (the old file kept as JohnLook.ini.bak).

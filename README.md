@@ -20,6 +20,8 @@ The menu has three hair and beard styles. Set John's look, for example at a barb
 
 Face priority: an active style, then the Motherhood capture (Ctrl+F8 on slot 1), then the native capture. While a style is active, a new Motherhood capture is saved but not shown, and JohnLook says so; choose **Default hair & beard** to use it. A damaged template file is skipped. Saved outfits receive the active face when worn; an outfit without exactly one recognised head is worn unchanged.
 
+Menu style: `Gui=List` in `JohnLook.ini [Controls]` (default) shows the menu as a Co-op list. `Gui=Graphic` (1.5.14 preview, not tested in game) draws a panel with tabs, character tiles and a slot preview. **Settings > Menu style** switches between them.
+
 ## 1.5.7 changes
 
 - The menu stays open after a choice and closes with **B** or **Esc**.

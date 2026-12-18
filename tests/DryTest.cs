@@ -41,13 +41,45 @@ static class DryTest {
         Check(Rows(1,dutch).Select(r=>r.id).SequenceEqual(new[]{"preset:0","preset:1","preset:2"}),"Outfits as another character: Co-op presets");
         Check(Rows(1,State("Arthur")).Single().id=="note","Arthur himself: no slots");
         var set=Rows(3,State("Arthur",s=>{F(s,"Auto",false);F(s,"Pad","L3+R3");}));
-        Check(set.Select(r=>r.id).SequenceEqual(new[]{"auto","cauto","cskin","pad"})&&set[0].l.EndsWith("Off")&&set[3].l=="Controller shortcut: L3+R3","Settings: face repair, companion face, skin, controller");
+        Check(set.Select(r=>r.id).SequenceEqual(new[]{"auto","cauto","cskin","pad","gui"})&&set[0].l.EndsWith("Off")&&set[3].l=="Controller shortcut: L3+R3"&&set[4].l=="Menu style: List","Settings: face repair, companion face, skin, controller, menu style");
+        Check(Rows(3,State("Arthur",s=>F(s,"Graphic",true)))[4].l=="Menu style: Graphic","Settings: menu style shows Graphic");
         string Next(string v)=>(string)tabs.GetMethod("NextPad").Invoke(null,new object[]{v});
         Check(Next("DpadDown")=="RBDown"&&Next("No")=="DpadDown"&&Next("l3r3")=="No","controller shortcut cycles and wraps");
         uint J(string n)=>(uint)asm.GetType("Piec.Profile").GetMethod("Joaat").Invoke(null,new object[]{n});
         Check(J("INPUT_FRONTEND_RB")==0x17BEC168u,"LB/RB by name: INPUT_FRONTEND_RB matches 1.5.10's constant");
+        Check(J("INPUT_FRONTEND_DOWN")==0x05CA7C52u&&J("INPUT_FRONTEND_SELECT")==0x171910DCu,"panel inputs by name: FRONTEND_DOWN and SELECT match the tested constants");
         for(int tab=0;tab<4;tab++) foreach(var w in Enum.GetNames(whoT)){ var r=Rows(tab,State(w)); if(r.Count==0||r.Any(x=>string.IsNullOrEmpty(x.l)||string.IsNullOrEmpty(x.id))){ Check(false,$"tab {tab} as {w}: rows"); return; } }
         Check(true,"every tab has rows for every character");
+        GuiTests(asm,tabs,Rows,State);
+    }
+
+    // 1.5.14 graphic panel: the pure layout and navigation (GuiModel); drawing and pad reading need the game.
+    static void GuiTests(Assembly asm,Type tabs,Func<int,object,List<(string l,string id)>> Rows,Func<string,Action<object>,object> State){
+        var g=asm.GetType("Piec.GuiModel",true); var cmdT=asm.GetType("Piec.GuiCmd",true); var whoT=asm.GetType("Piec.Who",true);
+        object M(string name,params object[] a)=>g.GetMethod(name).Invoke(null,a);
+        (int,int) Step(int tab,int sel,int count,string c){ var t=(ITuple)M("Step",tab,sel,count,Enum.Parse(cmdT,c)); return ((int)t[0],(int)t[1]); }
+        (string,string) Split(int tab,string l){ var t=(ITuple)M("Split",tab,l); return ((string)t[0],(string)t[1]); }
+        (string,int) Prev(string id){ var t=(ITuple)M("PreviewOf",id); return ((string)t[0],(int)t[1]); }
+        int First(int sel,int count)=>(int)M("First",sel,count,9);
+        Check((bool)M("ParseGraphic","Graphic")&&(bool)M("ParseGraphic"," graphic   ; drawn")&&!(bool)M("ParseGraphic","List")&&!(bool)M("ParseGraphic",""),"Gui= reads Graphic (case and comment ignored), anything else is the list");
+        Check(Step(1,0,8,"Up")==(1,7)&&Step(1,7,8,"Down")==(1,0)&&Step(1,3,8,"Down")==(1,4),"panel: Up/Down wrap inside the tab");
+        Check(Step(0,5,8,"TabLeft")==(3,0)&&Step(3,2,4,"TabRight")==(0,0),"panel: LB/RB change the tab and go to its first row");
+        Check(Step(2,0,0,"Down")==(2,0),"panel: an empty list doesn't divide by zero");
+        Check(First(0,12)==0&&First(6,12)==2&&First(11,12)==3&&First(3,5)==0,"panel: the list scrolls with the selection in the middle");
+        Check(Split(1,"Outfit 2 (selected) is empty")==("Outfit 2","selected, empty")&&Split(1,"Wear outfit 1 (selected)")==("Wear outfit 1","selected"),"panel: slot status on the right");
+        Check(Split(0,"Play as John (now)")==("Play as John","now")&&Split(0,"Play as Sadie")==("Play as Sadie",""),"panel: the character worn now");
+        Check(Split(3,"Companion skin on the Online body: Off (experimental)")==("Companion skin on the Online body (experimental)","Off")
+              &&Split(3,"Controller shortcut: L3+R3")==("Controller shortcut","L3+R3")&&Split(3,"Menu style: Graphic")==("Menu style","Graphic"),"panel: a setting's value on the right");
+        Check(Split(0,"Be Charles: face not captured yet (Play as Charles, Outfits > Capture face)").Item2=="","panel: a note on the Character tab keeps its text");
+        Check(Prev("slot:2")==("john",2)&&Prev("wear:5")==("john",5)&&Prev("styleslot:3")==("style",3)&&Prev("csave:1")==("companion",1)&&Prev("play:mp_male").Item1==null&&Prev("note").Item1==null,"panel: which slot file a row previews");
+        Check((int)M("Tile",Enum.Parse(whoT,"John"))==1&&(int)M("Tile",Enum.Parse(whoT,"OnlineWoman"))==5&&(int)M("Tile",Enum.Parse(whoT,"Other"))==-1
+              &&((string[])g.GetField("Tiles").GetValue(null)).Length==((Array)tabs.GetField("Characters").GetValue(null)).Length,"panel: one tile per character, none for another one");
+        Check((string)M("Fit","Hair & beard styles are John's",12)=="Hair & be..."&&(string)M("Fit","Short",12)=="Short","panel: long labels are cut to the row");
+        var wrap=(List<string>)M("Wrap","Slot 1: 14 pieces, ID 1A2B3C4D, saved 18 Dec 16:40 and some more words",30);
+        Check(wrap.Count==3&&wrap.All(l=>l.Length<=30)&&string.Join(" ",wrap)=="Slot 1: 14 pieces, ID 1A2B3C4D, saved 18 Dec 16:40 and some more words","panel: the preview wraps at spaces");
+        foreach(var w in Enum.GetNames(whoT)) for(int tab=0;tab<4;tab++) foreach(var r in Rows(tab,State(w,null))){
+            if(Split(tab,r.l).Item1.Trim().Length==0){ Check(false,$"panel: tab {tab} as {w}: '{r.l}' has text"); return; } }
+        Check(true,"panel: every row keeps some text after the split");
     }    // Synthetic pieces only (no saved slots): a companion face on an Online outfit.
     static void CompanionTests(Type jl,Type prof,Func<string,uint> J){
         const BindingFlags S=BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.Public;
