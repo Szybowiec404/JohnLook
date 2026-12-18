@@ -3,11 +3,62 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using RDR2Coop.Net;
 
 static class DryTest {
     static int fails;
     static void Check(bool ok,string name){ Console.WriteLine((ok?"PASS ":"FAIL ")+name); if(!ok)fails++; }
+
+    // Synthetic pieces only (no saved slots): a companion face on an Online outfit.
+    static void CompanionTests(Type jl,Type prof,Func<string,uint> J){
+        const BindingFlags S=BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.Public;
+        uint Head=0x378AD10C, Hair=0x864B03AE, Brows=0x0EAF8BBE, Eyes=0xDE72533B, Teeth=0x96EDAE5C, Up=J("bodies_upper"), Low=J("bodies_lower");
+        uint Shirt=J("shirts_full"), Pants=J("pants"), Boots=J("boots"), Hat=J("hats");
+        MetaTag T(uint d)=>new MetaTag{Drawable=d,Albedo=d^0x1111,Normal=d^0x2222,Material=d^0x3333,Palette=0,Tint0=1,Tint1=2,Tint2=3};
+        Appearance A(uint model,params uint[] d)=>new Appearance{Model=model,Tags=d.Select(T).ToList()};
+        uint mpm=(uint)prof.GetField("MpMale").GetValue(null), charles=(uint)prof.GetField("Charles").GetValue(null);
+        Check(mpm==J("mp_male")&&(uint)prof.GetMethod("CompanionFor").Invoke(null,new object[]{mpm})==charles
+              &&(uint)prof.GetMethod("CompanionFor").Invoke(null,new object[]{J("mp_female")})==J("cs_mrsadler"),"companion for Online bodies: man=Charles, woman=Sadie");
+        // Charles (the companion model): head, hair, brows, eyes, teeth, body upper/lower and his own clothes
+        var cs=A(charles,0xC1,0xC2,0xC3,0xC4,0xC5,0xC6,0xC7,0xC8,0xC9);
+        var csCats=new[]{Head,Hair,Brows,Eyes,Teeth,Up,Low,Shirt,Pants};
+        var faceT=(ITuple)jl.GetMethod("CompanionFace",S).Invoke(null,new object[]{cs,csCats,true});
+        var face=(Appearance)faceT[0]; var fc=(uint[])faceT[1];
+        Check(face.Tags.Count==7&&!face.Tags.Any(t=>t.Drawable==0xC8||t.Drawable==0xC9),"capture: 5 face pieces + 2 skin, no clothes");
+        // Online outfit: its own head, hair, brows, eyes, teeth, body, and clothes
+        var mp=A(mpm,0xA1,0xA2,0xA3,0xA4,0xA5,0xA6,0xA7,0xA8,0xA9,0xAA,0xAB);
+        var mpCats=new[]{Head,Hair,Brows,Eyes,Teeth,Up,Low,Shirt,Pants,Boots,Hat};
+        Func<Appearance,uint[],bool,Appearance> merge=(o,oc,body)=>(Appearance)jl.GetMethod("CompanionMerge",S).Invoke(null,new object[]{o,oc,face,fc,body});
+        bool Has(Appearance a,uint d)=>a.Tags.Any(t=>t.Drawable==d);
+        var m=merge(mp,mpCats,false);
+        Check(Has(m,0xC1)&&Has(m,0xC2)&&!Has(m,0xA1)&&!Has(m,0xA2)&&Has(m,0xA6)&&Has(m,0xA7)&&Has(m,0xAB)&&m.Tags.Count==11,
+              "merge: Charles's face on RDO clothes, Online skin kept");
+        var mb=merge(mp,mpCats,true);
+        Check(Has(mb,0xC6)&&Has(mb,0xC7)&&!Has(mb,0xA6)&&!Has(mb,0xA7)&&Has(mb,0xA8)&&mb.Tags.Count==11,"merge with skin: Charles's body skin, clothes kept");
+        Check(mb.Model==mpm,"merge keeps the Online model");
+        var on=(bool)jl.GetMethod("CompanionOn",S).Invoke(null,new object[]{m,CatsOf(m,face,fc,mp,mpCats),face,fc,false});
+        Check(on,"merged look is recognised as the companion's");
+        Check(!(bool)jl.GetMethod("CompanionOn",S).Invoke(null,new object[]{mp,mpCats,face,fc,false}),"plain Online look is not");
+        // refusals
+        void Refused(string what,Action act){ try{act();Check(false,what);}catch(TargetInvocationException e){Check(e.InnerException is InvalidDataException,what);} }
+        Refused("two heads in the outfit: refused",()=>merge(A(mpm,0xA1,0xA2,0xA3,0xA4,0xA5,0xA6,0xA7,0xAE),new[]{Head,Hair,Brows,Eyes,Teeth,Up,Low,Head},false));
+        Refused("capture without a head: refused",()=>jl.GetMethod("CompanionFace",S).Invoke(null,new object[]{A(charles,0xC2,0xC3,0xC4,0xC5,0xC6),new[]{Hair,Brows,Eyes,Teeth,Up},true}));
+        Refused("category list out of step: refused",()=>merge(mp,mpCats.Take(5).ToArray(),false));
+        // an outfit with no head (hat-only Online preset): merge gives exactly the companion's head
+        var nohead=merge(A(mpm,0xA2,0xA3,0xA6,0xA7,0xA8,0xAB),new[]{Hair,Brows,Up,Low,Shirt,Hat},false);
+        Check(nohead.Tags.Count(t=>t.Drawable==0xC1)==1&&!Has(nohead,0xA2),"outfit without a head: companion head added once");
+    }
+    // Categories of a merged look, in its order (outfit pieces kept, then the face's).
+    static uint[] CatsOf(Appearance merged,Appearance face,uint[] fc,Appearance outfit,uint[] oc){
+        var c=new uint[merged.Tags.Count];
+        for(int i=0;i<c.Length;i++){
+            var d=merged.Tags[i].Drawable;
+            int f=face.Tags.FindIndex(t=>t.Drawable==d);
+            c[i]=f>=0?fc[f]:oc[outfit.Tags.FindIndex(t=>t.Drawable==d)];
+        }
+        return c;
+    }
     static int Main(string[] args){
         string dll=args[0], data=args[1];
         var asm=Assembly.LoadFrom(dll);
@@ -96,7 +147,8 @@ static class DryTest {
         Check(J("player_three")==0x00B69710u&&J("PLAYER_ZERO")==0x0D7114C9u,"joaat: John and Arthur model hashes");
         Check((string)prof2.GetMethod("CompanionName").Invoke(null,new object[]{J("CS_charlessmith")})=="Charles"
               &&(string)prof2.GetMethod("CompanionName").Invoke(null,new object[]{J("cs_mrsadler")})=="Sadie"
-              &&prof2.GetMethod("CompanionName").Invoke(null,new object[]{0x0D7114C9u})==null,"companions: Charles and Sadie only");        Console.WriteLine(fails==0?"ALL PASS":$"{fails} FAILED");
+              &&prof2.GetMethod("CompanionName").Invoke(null,new object[]{0x0D7114C9u})==null,"companions: Charles and Sadie only");
+        CompanionTests(jl,prof2,J);        Console.WriteLine(fails==0?"ALL PASS":$"{fails} FAILED");
         return fails;
     }
 }
