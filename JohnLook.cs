@@ -82,6 +82,7 @@ internal sealed class MenuState {
     public bool[] Styles=new bool[4]; public int StyleSlot=1;
     public int Presets;
     public string Pad="D-pad down";
+    public string Foreign="Online";             // Charles/Sadie in clothes not their own: Online | Body | Off
 }
 internal static class MenuTabs {
     public static readonly string[] Names={"Character","Outfits","Hair","Settings"};
@@ -142,6 +143,7 @@ internal static class MenuTabs {
             r.Add(($"Automatic companion face (Online): {(s.CompanionAuto?"On":"Off")}","cauto"));
             r.Add(($"Companion skin on the Online body: {(s.CompanionBody?"On":"Off")} (experimental)","cskin"));
             r.Add(($"Controller shortcut: {s.Pad}","pad"));
+            r.Add(($"Charles/Sadie in Arthur's clothes: {ForeignLabel(s.Foreign)}","foreign"));
             break;
         }
         return r;
@@ -157,6 +159,9 @@ internal static class MenuTabs {
         int i=Array.FindIndex(PadMenus,p=>p.Equals(current,StringComparison.OrdinalIgnoreCase));
         return PadMenus[(i+1)%PadMenus.Length];
     }
+    public static readonly string[] ForeignModes={"Online","Body","Off"};
+    public static string ForeignLabel(string v)=>v switch{"Body"=>"their own body back","Off"=>"Co-op outfit",_=>"Online body, their face"};
+    public static string NextForeign(string v)=>ForeignModes[(Array.IndexOf(ForeignModes,v)+1)%ForeignModes.Length];
     public static string PadLabel(string v)=>v.ToLowerInvariant() switch{"rbdown"=>"RB+D-pad down","select"=>"View/Select","l3r3"=>"L3+R3","no"=>"Off",_=>"D-pad down"};
 }
 public sealed class JohnLook : Script {
@@ -197,9 +202,11 @@ public sealed class JohnLook : Script {
         Tick+=RunMenuAction;
         Tick+=AutoTick;
         Tick+=CompanionTick;
+        Tick+=ForeignTick;
+        foreignMode=ReadIni("Companion","Foreign","Online");
         Tick+=PadTick;   // checks padMenu: the Settings tab can turn it on
         Tick+=TabTick;
-        Log($"JohnLook 1.5.13 preview / menu={menuKey} alt={altMenuKey} pad={(padMenu?padName:"off")} / Ctrl+PageDown or Ctrl+PageUp / Ctrl+F8 capture, Shift+F8 apply, Ctrl+Shift+F8 undo");
+        Log($"JohnLook 1.5.14 preview / menu={menuKey} alt={altMenuKey} pad={(padMenu?padName:"off")} / Ctrl+PageDown or Ctrl+PageUp / Ctrl+F8 capture, Shift+F8 apply, Ctrl+Shift+F8 undo");
         FirstRunStyle();
     }
     // A shipped or user-made Start.face becomes the active hair and beard style once; clothes are never touched here.
@@ -332,7 +339,7 @@ public sealed class JohnLook : Script {
     int tab;
     static string padSetting="DpadDown";
     MenuState ReadState(){
-        var s=new MenuState{Slot=slot,StyleSlot=styleSlot,Auto=auto,CompanionAuto=companionAuto,CompanionBody=companionBody,Pad=MenuTabs.PadLabel(padMenu?padSetting:"No")};
+        var s=new MenuState{Foreign=foreignMode,Slot=slot,StyleSlot=styleSlot,Auto=auto,CompanionAuto=companionAuto,CompanionBody=companionBody,Pad=MenuTabs.PadLabel(padMenu?padSetting:"No")};
         int p=PLAYER.PLAYER_PED_ID();
         uint m=p!=0&&ENTITY.DOES_ENTITY_EXIST(p)?ENTITY.GET_ENTITY_MODEL(p):0;
         bool swapped=Status<bool>("SelfLook","Swapped");
@@ -374,6 +381,7 @@ public sealed class JohnLook : Script {
             case "cauto": return ()=>companionAuto=!companionAuto;
             case "cskin": return ()=>pendingMenuAction=()=>{companionBody=!companionBody;uint o=ENTITY.GET_ENTITY_MODEL(PLAYER.PLAYER_PED_ID());if(Profile.CompanionFor(o)!=0&&File.Exists(ActivePath(o)))ApplyCompanion(true);};
             case "pad": return ()=>NextPadMenu();
+            case "foreign": return ()=>{foreignMode=MenuTabs.NextForeign(foreignMode);SaveIni("Companion","Foreign",foreignMode);foreignBlocked=0;Log("Foreign clothes: "+foreignMode);};
             default: return null;
         }
     }
@@ -656,6 +664,104 @@ public sealed class JohnLook : Script {
         }catch(Exception ex) when(Recoverable(ex)){ companionScanAt=now+5000; Log("Companion auto wait "+ex.GetBaseException().Message); }
     }
     static uint Looks(int ped)=>CaptureCats(ped).a.Signature();
+
+    // ---- 1.5.14 Charles / Sadie in clothes not their own (1812c: a saddlebag outfit put Arthur's head and body on
+    // Charles, broken limbs, sleeves sticking out). The user: an Online body with their face, or their own body back,
+    // as JohnLook does for John. Co-op's own fix (its outfit back, SelfLook.ForeignDressTick) steps aside meanwhile.
+    static string foreignMode="Online";
+    uint foreignBlocked; long foreignAt; bool coopTold, coopTakenOver;
+    // The head the game put on is not the captured companion's: the clothes came with someone else's head and body.
+    static bool HeadChanged(Appearance a,uint[] cats,Appearance face,uint[] faceCats){
+        uint want=0,have=0;
+        for(int i=0;i<faceCats.Length;i++) if(faceCats[i]==Head) want=face.Tags[i].Drawable;
+        for(int i=0;i<cats.Length;i++) if(cats[i]==Head){ if(have!=0) return true; have=a.Tags[i].Drawable; }
+        return want!=0 && have!=want;
+    }
+    // "online": wear the Online body with the companion's face; "body": the companion's face and body over these
+    // clothes; null: nothing (Co-op's own outfit fix, or no change).
+    static string ForeignPlan(string mode,bool hasFace,bool headChanged,bool canOnline)=>
+        !headChanged||!hasFace||mode=="Off"?null:mode=="Online"&&canOnline?"online":"body";
+    void TellCoop(bool takenOver){
+        if(coopTold&&coopTakenOver==takenOver) return;
+        try{ Mod("SelfLook").GetProperty("ForeignTakenOver",BindingFlags.Static|BindingFlags.Public)?.SetValue(null,takenOver); coopTold=true; coopTakenOver=takenOver;
+             Log("Co-op foreign-clothes fix "+(takenOver?"handed to JohnLook":"back with Co-op")); }
+        catch(Exception ex) when(Recoverable(ex)){ coopTold=true; coopTakenOver=takenOver; Log("Co-op foreign-clothes flag: "+ex.GetBaseException().Message+" (older Co-op: it may put the outfit back too)"); }
+    }
+    void ForeignTick(object sender,EventArgs e){
+        long now=Environment.TickCount64;
+        if(now<foreignAt) return;
+        foreignAt=now+1000;
+        try{
+            uint companion=WornCompanion();
+            string facePath=companion!=0?CompanionFacePath(companion):null;
+            bool ours=companion!=0&&foreignMode!="Off"&&File.Exists(facePath);
+            TellCoop(ours);
+            if(!ours||now-lastAction<2200) return;
+            int ped=PLAYER.PLAYER_PED_ID();
+            if(PED.IS_PED_ON_MOUNT(ped)||HUD.IS_PAUSE_MENU_ACTIVE()||Status<bool>("MissionProbe","InMissionScene")||ENTITY.IS_ENTITY_DEAD(ped)) return;
+            var (a,cats)=CaptureCats(ped);
+            uint sig=a.Signature();
+            if(sig==foreignBlocked) return;
+            var face=Profile.Read(facePath); var fc=ReadCats(facePath);
+            bool canOnline=false;
+            try{ canOnline=!Status<bool>("OnlineWardrobe","NeedsRestart"); }catch(Exception ex) when(Recoverable(ex)){ Log("Online wardrobe state: "+ex.GetBaseException().Message); }
+            string plan=ForeignPlan(foreignMode,true,HeadChanged(a,cats,face,fc),canOnline);
+            if(plan==null) return;
+            foreignBlocked=sig;   // one try per look
+            string name=Profile.CompanionName(companion);
+            for(int i=0;i<cats.Length;i++) Log(TagLine("foreign",cats[i],a.Tags[i]));
+            Profile.Save(Path.Combine(Root,$"before-{name}-foreign-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+".look"),a);
+            lastAction=now;
+            if(plan=="online"){
+                uint online=companion==Profile.Charles?Profile.MpMale:Profile.MpFemale;
+                File.WriteAllText(ActivePath(online),name);
+                PlayAs(online==Profile.MpMale?"mp_male":"mp_female");
+                Say($"{name}: these clothes need a player body: Online body with {name}'s face (F10 > Character for clothes)");
+                Log($"Foreign clothes on {name}: Online body with the captured face");
+                return;
+            }
+            var merged=CompanionMerge(a,cats,face,fc,true);
+            Mod("Looks").GetMethod("Apply",BindingFlags.Static|BindingFlags.Public).Invoke(null,new object[]{ped,merged});
+            foreignBlocked=Looks(ped);
+            Say($"{name}: own face and body back under these clothes");
+            Log($"Foreign clothes on {name}: face and body restored ({merged.Tags.Count} pieces)");
+        }catch(Exception ex) when(Recoverable(ex)){
+            foreignAt=now+5000;
+            Log("Foreign clothes: "+ex.GetBaseException().Message+" (Co-op puts the outfit back)");
+            TellCoop(false);
+        }
+    }
+    static string ReadIni(string section,string key,string fallback){
+        try{
+            string path=Path.Combine(Root,"JohnLook.ini"); if(!File.Exists(path)) return fallback;
+            bool inside=false;
+            foreach(string raw in File.ReadLines(path)){
+                string l=raw.Trim();
+                if(l.StartsWith("[")&&l.EndsWith("]")){ inside=l.Equals("["+section+"]",StringComparison.OrdinalIgnoreCase); continue; }
+                int eq=l.IndexOf('=');
+                if(inside&&eq>0&&l.Substring(0,eq).Trim().Equals(key,StringComparison.OrdinalIgnoreCase))
+                    return l.Substring(eq+1).Split(';')[0].Trim();
+            }
+        }catch(Exception ex) when(Recoverable(ex)){ Log("ini read: "+ex.GetBaseException().Message); }
+        return fallback;
+    }
+    static void SaveIni(string section,string key,string value){
+        try{
+            string path=Path.Combine(Root,"JohnLook.ini");
+            var lines=File.Exists(path)?File.ReadAllLines(path).ToList():new List<string>();
+            int at=-1,end=lines.Count; bool inside=false;
+            for(int i=0;i<lines.Count;i++){
+                string l=lines[i].Trim();
+                if(l.StartsWith("[")&&l.EndsWith("]")){ if(inside){end=i;break;} inside=l.Equals("["+section+"]",StringComparison.OrdinalIgnoreCase); if(inside)at=i; continue; }
+                int eq=l.IndexOf('=');
+                if(inside&&eq>0&&l.Substring(0,eq).Trim().Equals(key,StringComparison.OrdinalIgnoreCase)){ lines[i]=key+"="+value; at=-2; break; }
+            }
+            if(at==-1){ lines.Add("["+section+"]"); lines.Add(key+"="+value); }
+            else if(at>=0) lines.Insert(end,key+"="+value);
+            if(File.Exists(path)) File.Copy(path,path+".bak",true);
+            File.WriteAllLines(path,lines);
+        }catch(Exception ex) when(Recoverable(ex)){ Log("ini save: "+ex.GetBaseException().Message); }
+    }
 
     // Preserve all non-facial tags including the shirt-matched torso and legs.
     const uint Head=0x378AD10C, Hair=0x864B03AE;

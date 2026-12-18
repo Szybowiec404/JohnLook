@@ -41,7 +41,7 @@ static class DryTest {
         Check(Rows(1,dutch).Select(r=>r.id).SequenceEqual(new[]{"preset:0","preset:1","preset:2"}),"Outfits as another character: Co-op presets");
         Check(Rows(1,State("Arthur")).Single().id=="note","Arthur himself: no slots");
         var set=Rows(3,State("Arthur",s=>{F(s,"Auto",false);F(s,"Pad","L3+R3");}));
-        Check(set.Select(r=>r.id).SequenceEqual(new[]{"auto","cauto","cskin","pad"})&&set[0].l.EndsWith("Off")&&set[3].l=="Controller shortcut: L3+R3","Settings: face repair, companion face, skin, controller");
+        Check(set.Select(r=>r.id).SequenceEqual(new[]{"auto","cauto","cskin","pad","foreign"})&&set[0].l.EndsWith("Off")&&set[3].l=="Controller shortcut: L3+R3","Settings: face repair, companion face, skin, controller");
         string Next(string v)=>(string)tabs.GetMethod("NextPad").Invoke(null,new object[]{v});
         Check(Next("DpadDown")=="RBDown"&&Next("No")=="DpadDown"&&Next("l3r3")=="No","controller shortcut cycles and wraps");
         uint J(string n)=>(uint)asm.GetType("Piec.Profile").GetMethod("Joaat").Invoke(null,new object[]{n});
@@ -86,6 +86,20 @@ static class DryTest {
         // an outfit with no head (hat-only Online preset): merge gives exactly the companion's head
         var nohead=merge(A(mpm,0xA2,0xA3,0xA6,0xA7,0xA8,0xAB),new[]{Hair,Brows,Up,Low,Shirt,Hat},false);
         Check(nohead.Tags.Count(t=>t.Drawable==0xC1)==1&&!Has(nohead,0xA2),"outfit without a head: companion head added once");
+        // 1.5.14: Charles in clothes not his own (saddlebag): Arthur's head and body came with them.
+        Func<Appearance,uint[],bool> headChanged=(o2,oc2)=>(bool)jl.GetMethod("HeadChanged",S).Invoke(null,new object[]{o2,oc2,face,fc});
+        Check(!headChanged(cs,csCats),"Charles in his own outfit: head unchanged");
+        var arthurOnCharles=A(charles,0xE1,0xE2,0xE6,0xE7,0xE8,0xE9,0xEA);   // Arthur's head, hair, body; Arthur's coat, pants, boots, hat
+        var aoc=new[]{Head,Hair,Up,Low,Shirt,Pants,Boots};
+        Check(headChanged(arthurOnCharles,aoc),"saddlebag outfit with Arthur's head: noticed");
+        Func<string,bool,bool,bool,string> plan=(mode,hasFace,changed,online)=>(string)jl.GetMethod("ForeignPlan",S).Invoke(null,new object[]{mode,hasFace,changed,online});
+        Check(plan("Online",true,true,true)=="online","mode Online: Online body with Charles's face");
+        Check(plan("Online",true,true,false)=="body","Online clothes not loaded (restart needed): his own body instead");
+        Check(plan("Body",true,true,true)=="body","mode Body: his own face and body back");
+        Check(plan("Off",true,true,true)==null&&plan("Online",false,true,true)==null&&plan("Online",true,false,true)==null,"Off, no captured face, or nothing changed: JohnLook leaves it (Co-op's outfit fix)");
+        var fixedBody=(Appearance)jl.GetMethod("CompanionMerge",S).Invoke(null,new object[]{arthurOnCharles,aoc,face,fc,true});
+        Check(Has(fixedBody,0xC1)&&Has(fixedBody,0xC2)&&Has(fixedBody,0xC6)&&Has(fixedBody,0xC7)&&!Has(fixedBody,0xE1)&&!Has(fixedBody,0xE6)&&!Has(fixedBody,0xE7)
+              &&Has(fixedBody,0xE8)&&Has(fixedBody,0xEA)&&fixedBody.Model==charles,"body fix: Charles's head, hair and body; Arthur's clothes kept, still the Charles model");
     }
     // Categories of a merged look, in its order (outfit pieces kept, then the face's).
     static uint[] CatsOf(Appearance merged,Appearance face,uint[] fc,Appearance outfit,uint[] oc){

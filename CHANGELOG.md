@@ -1,5 +1,9 @@
 # JohnLook changelog
 
+## 1.5.14 Preview (not released): Charles and Sadie in Arthur's clothes
+- When the game dresses a worn Charles or Sadie in clothes not their own (horse saddlebag, wardrobe; 1812c: Arthur's head and body, broken limbs), JohnLook takes over from Co-op's outfit fix: by default the Online body (mp_male / mp_female) with the captured face; when Online clothes are not loaded, or with `[Companion] Foreign=Body`, the companion's own face and body under those clothes; `Off` leaves it to Co-op. Needs the face captured first (Outfits > Capture face). Settings tab row; the look before is saved as `before-<name>-foreign-*.look`; every piece logged as `TAG foreign`.
+- Co-op side: `SelfLook.ForeignTakenOver` (Co-op branch foreign-dress-yield, option `AppearForeignRedress`).
+
 ## 1.5.13 Preview (not released): tabs
 - The menu has four tabs, switched with LB/RB on a controller and Q/E or Left/Right on the keyboard, in the same list (no flicker): **Character** (Play as Arthur, John, Charles, Sadie, Online man, Online woman through Co-op Appear as; Be Charles / Sadie on an Online body), **Outfits** (John 1-5, Charles/Sadie 1-3 with Capture face, Co-op preset outfits for other characters), **Hair** (John's styles), **Settings** (face repair, companion face, companion skin, controller shortcut).
 - Keys and ini unchanged; the controller shortcut chosen in Settings is written to `[Controls] PadMenu` (the old file kept as JohnLook.ini.bak).
