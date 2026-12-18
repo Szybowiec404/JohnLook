@@ -48,6 +48,29 @@ static class DryTest {
         Check(J("INPUT_FRONTEND_RB")==0x17BEC168u,"LB/RB by name: INPUT_FRONTEND_RB matches 1.5.10's constant");
         for(int tab=0;tab<4;tab++) foreach(var w in Enum.GetNames(whoT)){ var r=Rows(tab,State(w)); if(r.Count==0||r.Any(x=>string.IsNullOrEmpty(x.l)||string.IsNullOrEmpty(x.id))){ Check(false,$"tab {tab} as {w}: rows"); return; } }
         Check(true,"every tab has rows for every character");
+        // 1.5.15: empty Co-op preset outfits left out (John 25-32), and John's face repaired on horseback.
+        System.Collections.IList Usable(int n,HashSet<int> e)=>(System.Collections.IList)tabs.GetMethod("UsablePresets").Invoke(null,new object[]{n,e});
+        var johnEmpty=new HashSet<int>((int[])tabs.GetField("JohnEmptyDefault").GetValue(null));
+        Check(johnEmpty.Count==8&&johnEmpty.Contains(24)&&johnEmpty.Contains(31)&&!johnEmpty.Contains(23),"John's empty presets by default: outfits 25-32");
+        Check(Usable(32,johnEmpty).Count==24&&(int)Usable(32,johnEmpty)[23]==23,"32 presets for John: 24 listed, 1-24");
+        Check(Usable(3,null).Count==3,"no list: every preset");
+        var parsed=(HashSet<int>)tabs.GetMethod("ParseList").Invoke(null,new object[]{"25, 26,x,0,32"});
+        Check(parsed.SetEquals(new[]{24,25,31})&&(string)tabs.GetMethod("FormatList").Invoke(null,new object[]{parsed})=="25,26,32","ini list: 1-based, bad entries skipped, round trip");
+        var johnP=State("John",s=>{F(s,"Presets",32);F(s,"EmptyPresets",johnEmpty);});
+        var jr=Rows(1,johnP).Where(r=>r.id.StartsWith("preset:")).ToList();
+        Check(jr.Count==24&&jr[0]==("Story outfit 1 of 32","preset:0")&&!jr.Any(r=>r.id=="preset:24"),"Outfits as John: story outfits after the slots, 25-32 left out");
+        var dutchE=State("Other",s=>{F(s,"Presets",3);F(s,"EmptyPresets",new HashSet<int>{1});});
+        Check(Rows(1,dutchE).Select(r=>r.id).SequenceEqual(new[]{"preset:0","preset:2"}),"another character: a preset found empty is skipped");
+        Check(Rows(1,State("Other",s=>{F(s,"Presets",1);F(s,"EmptyPresets",new HashSet<int>{0});})).Single().id=="note","all presets empty: a note");
+        var jlT=asm.GetType("Piec.JohnLook",true); const BindingFlags SS=BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.Public;
+        bool Rep(bool m,bool v,bool sw,bool rg,bool h)=>(bool)jlT.GetMethod("RepairState",SS).Invoke(null,new object[]{m,v,sw,rg,h});
+        Check(Rep(true,false,false,false,true),"on horseback: John's face is repaired without getting off");
+        Check(!Rep(true,false,false,false,false),"[Repair] OnHorse=No: waits for the ground");
+        Check(Rep(false,false,false,false,true)&&!Rep(false,true,false,false,true)&&!Rep(false,false,true,false,true)&&!Rep(false,false,false,true,true),"on foot yes; wagon, swimming, ragdoll no");
+        uint Jo(string n)=>(uint)asm.GetType("Piec.Profile").GetMethod("Joaat").Invoke(null,new object[]{n});
+        int Clothes(uint[] c)=>(int)jlT.GetMethod("ClothingPieces",SS).Invoke(null,new object[]{c});
+        Check(Clothes(new[]{0x378AD10Cu,0x864B03AEu,Jo("bodies_upper"),Jo("bodies_lower"),0xDE72533Bu})==0,"a preset of head, hair, body and eyes only: no clothes (empty)");
+        Check(Clothes(new[]{0x378AD10Cu,Jo("bodies_upper"),Jo("shirts_full"),Jo("pants"),Jo("boots")})==3,"shirt, pants, boots: three clothing pieces");
     }    // Synthetic pieces only (no saved slots): a companion face on an Online outfit.
     static void CompanionTests(Type jl,Type prof,Func<string,uint> J){
         const BindingFlags S=BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.Public;

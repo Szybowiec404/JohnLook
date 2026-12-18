@@ -1,5 +1,9 @@
 # JohnLook changelog
 
+## 1.5.15 Preview (not released): empty outfits, horseback wardrobe
+- Outfits tab as John (Appear as) also lists the Co-op story outfits, without the empty ones: 25-32 by default (1812), and any preset worn from the list that turns out to have no clothes is added to `[Presets]` in JohnLook.ini (per model; John=…). Other characters' presets are filtered the same way.
+- John's face is repaired on horseback too (the saddlebag wardrobe, 1812), automatically and with Restore John's face; saving a slot still needs the ground. `[Repair] OnHorse=No` waits for the ground as before.
+
 ## 1.5.14 Preview (not released): Charles and Sadie in Arthur's clothes
 - When the game dresses a worn Charles or Sadie in clothes not their own (horse saddlebag, wardrobe; 1812c: Arthur's head and body, broken limbs), JohnLook takes over from Co-op's outfit fix: by default the Online body (mp_male / mp_female) with the captured face; when Online clothes are not loaded, or with `[Companion] Foreign=Body`, the companion's own face and body under those clothes; `Off` leaves it to Co-op. Needs the face captured first (Outfits > Capture face). Settings tab row; the look before is saved as `before-<name>-foreign-*.look`; every piece logged as `TAG foreign`.
 - Co-op side: `SelfLook.ForeignTakenOver` (Co-op branch foreign-dress-yield, option `AppearForeignRedress`).

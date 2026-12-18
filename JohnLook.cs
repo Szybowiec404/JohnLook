@@ -81,6 +81,7 @@ internal sealed class MenuState {
     public bool FaceCaptured, CompanionActive, CompanionAuto=true, CompanionBody, Auto=true;
     public bool[] Styles=new bool[4]; public int StyleSlot=1;
     public int Presets;
+    public HashSet<int> EmptyPresets=new HashSet<int>();   // 0-based Co-op preset outfits with no clothes (John: 25-32 by default)
     public string Pad="D-pad down";
     public string Foreign="Online";             // Charles/Sadie in clothes not their own: Online | Body | Off
 }
@@ -90,6 +91,11 @@ internal static class MenuTabs {
         (Who.Arthur,"Arthur","PLAYER_ZERO"),(Who.John,"John","PLAYER_THREE"),(Who.Charles,"Charles","CS_charlessmith"),
         (Who.Sadie,"Sadie","CS_mrsadler"),(Who.OnlineMan,"Online man","mp_male"),(Who.OnlineWoman,"Online woman","mp_female")};
     public static readonly string[] PadMenus={"DpadDown","RBDown","Select","L3R3","No"};
+    // Co-op's preset outfits worth listing: those not known to be empty (1812: John's 25-32 have no clothes).
+    public static List<int> UsablePresets(int count,ISet<int> empty){ var l=new List<int>(); for(int i=0;i<count;i++) if(empty==null||!empty.Contains(i)) l.Add(i); return l; }
+    public static readonly int[] JohnEmptyDefault={24,25,26,27,28,29,30,31};
+    public static HashSet<int> ParseList(string v){ var h=new HashSet<int>(); foreach(var p in (v??"").Split(new[]{',',' '},StringSplitOptions.RemoveEmptyEntries)) if(int.TryParse(p,out int n)&&n>=1&&n<=200) h.Add(n-1); return h; }
+    public static string FormatList(IEnumerable<int> s)=>string.Join(",",s.OrderBy(i=>i).Select(i=>(i+1).ToString()));
     public static string Header(int tab)=>string.Join("  ",Names.Select((n,i)=>i==tab?"["+n+"]":n));
     public static int Step(int tab,int by)=>(tab+by%Names.Length+Names.Length)%Names.Length;
     static string Companion(Who w)=>w==Who.OnlineMan||w==Who.Charles?"Charles":"Sadie";
@@ -116,6 +122,7 @@ internal static class MenuTabs {
                 r.Add(($"Save current outfit to slot {s.Slot}","save"));
                 r.Add(("Undo outfit change","undo"));
                 r.Add(("Restore John's face","face"));
+                foreach(int i in UsablePresets(s.Presets,s.EmptyPresets)) r.Add(($"Story outfit {i+1} of {s.Presets}","preset:"+i));
             } else if(s.Who==Who.Charles||s.Who==Who.Sadie){
                 string n=s.Who==Who.Charles?"Charles":"Sadie";
                 r.Add(($"Capture {n}'s face (for Online clothes)","capture"));
@@ -125,8 +132,8 @@ internal static class MenuTabs {
                 }
             } else if(s.Who==Who.OnlineMan||s.Who==Who.OnlineWoman){
                 r.Add(("Online clothes: F10 > Character, piece by piece","note"));
-            } else if(s.Presets>0){
-                for(int i=1;i<=s.Presets;i++) r.Add(($"Outfit {i} of {s.Presets}","preset:"+(i-1)));
+            } else if(UsablePresets(s.Presets,s.EmptyPresets).Count>0){
+                foreach(int i in UsablePresets(s.Presets,s.EmptyPresets)) r.Add(($"Outfit {i+1} of {s.Presets}","preset:"+i));
             } else r.Add((s.Who==Who.Arthur?"Arthur dresses at the camp wardrobe":"No outfits for this character","note"));
             break;
         case 2:
@@ -203,10 +210,12 @@ public sealed class JohnLook : Script {
         Tick+=AutoTick;
         Tick+=CompanionTick;
         Tick+=ForeignTick;
+        Tick+=PresetCheckTick;
+        repairOnHorse=!ReadIni("Repair","OnHorse","Yes").StartsWith("n",StringComparison.OrdinalIgnoreCase);
         foreignMode=ReadIni("Companion","Foreign","Online");
         Tick+=PadTick;   // checks padMenu: the Settings tab can turn it on
         Tick+=TabTick;
-        Log($"JohnLook 1.5.14 preview / menu={menuKey} alt={altMenuKey} pad={(padMenu?padName:"off")} / Ctrl+PageDown or Ctrl+PageUp / Ctrl+F8 capture, Shift+F8 apply, Ctrl+Shift+F8 undo");
+        Log($"JohnLook 1.5.15 preview / menu={menuKey} alt={altMenuKey} pad={(padMenu?padName:"off")} / Ctrl+PageDown or Ctrl+PageUp / Ctrl+F8 capture, Shift+F8 apply, Ctrl+Shift+F8 undo");
         FirstRunStyle();
     }
     // A shipped or user-made Start.face becomes the active hair and beard style once; clothes are never touched here.
@@ -353,7 +362,8 @@ public sealed class JohnLook : Script {
             s.FaceCaptured=File.Exists(CompanionFacePath(Profile.CompanionFor(m)));
             s.CompanionActive=File.Exists(ActivePath(m));
         }
-        if(s.Who==Who.Other||(s.Who==Who.Arthur&&swapped)) try{ s.Presets=Status<int>("SelfLook","OutfitCount"); }catch(Exception ex) when(Recoverable(ex)){ Log("Outfit count: "+ex.GetBaseException().Message); }
+        s.EmptyPresets=EmptyPresetsFor(m);
+        if(s.Who==Who.Other||((s.Who==Who.Arthur||s.Who==Who.John)&&swapped)) try{ s.Presets=Status<int>("SelfLook","OutfitCount"); }catch(Exception ex) when(Recoverable(ex)){ Log("Outfit count: "+ex.GetBaseException().Message); }
         return s;
     }
     // null = a label only (the list stays as it is)
@@ -372,7 +382,7 @@ public sealed class JohnLook : Script {
             case "capture": return ()=>pendingMenuAction=()=>CaptureCompanionFace(worn);
             case "cwear": return ()=>pendingMenuAction=()=>CompanionOutfit(worn,n,false);
             case "csave": return ()=>pendingMenuAction=()=>CompanionOutfit(worn,n,true);
-            case "preset": return ()=>pendingMenuAction=()=>CoopSave("Coop","AppearOutfit",n.ToString());
+            case "preset": return ()=>pendingMenuAction=()=>{CoopSave("Coop","AppearOutfit",n.ToString());presetCheck=(worn,n,Environment.TickCount64+2000);};
             case "style": return ()=>pendingMenuAction=()=>UseStyle(n);
             case "styleslot": return ()=>styleSlot=n;
             case "stylesave": return ()=>pendingMenuAction=()=>SaveStyle(styleSlot);
@@ -431,8 +441,40 @@ public sealed class JohnLook : Script {
         else if(PAD.IS_DISABLED_CONTROL_JUST_PRESSED(0,FrontendRBTab))SwitchTab(1);
     }
 
-    void QueueOutfit(int selected) {
-        pendingMenuAction=()=>{
+    // 1.5.15: the saddlebag wardrobe changes clothes on horseback (1812): John's face comes back without getting off.
+    // [Repair] OnHorse=No waits for the ground as before.
+    static bool repairOnHorse=true;
+    static bool RepairState(bool mounted,bool vehicle,bool swimming,bool ragdoll,bool onHorse)=>!vehicle&&!swimming&&!ragdoll&&(!mounted||onHorse);
+
+    // 1.5.15: Co-op preset outfits with no clothes are left out of the list (John: 25-32 found empty in 1812). One worn
+    // from the list and found empty (only face and body pieces) is added to [Presets] in JohnLook.ini for that model.
+    (uint model,int preset,long at) presetCheck;
+    static HashSet<int> EmptyPresetsFor(uint model){
+        if(model==0) return new HashSet<int>();
+        string v=ReadIni("Presets",model==Profile.John?"John":model.ToString("X8"),null);
+        return v!=null?MenuTabs.ParseList(v):model==Profile.John?new HashSet<int>(MenuTabs.JohnEmptyDefault):new HashSet<int>();
+    }
+    static readonly uint BodiesUpperCat=Profile.Joaat("bodies_upper"), BodiesLowerCat=Profile.Joaat("bodies_lower");
+    // Clothes = pieces that are neither face (Face(): head, hair, beard, eyes, teeth...) nor body skin.
+    static int ClothingPieces(uint[] cats){ int n=0; foreach(uint c in cats) if(!Face(c)&&c!=BodiesUpperCat&&c!=BodiesLowerCat&&c!=0) n++; return n; }
+    void PresetCheckTick(object sender,EventArgs e){
+        var pc=presetCheck;
+        if(pc.at==0||Environment.TickCount64<pc.at) return;
+        presetCheck=default;
+        try{
+            int ped=PLAYER.PLAYER_PED_ID();
+            if(ENTITY.GET_ENTITY_MODEL(ped)!=pc.model) return;
+            var (a,cats)=CaptureCats(ped);
+            int clothes=ClothingPieces(cats);
+            Log($"Preset {pc.preset+1} on {pc.model:X8}: {a.Tags.Count} pieces, {clothes} clothing");
+            if(clothes>0) return;
+            var empty=EmptyPresetsFor(pc.model); empty.Add(pc.preset);
+            SaveIni("Presets",pc.model==Profile.John?"John":pc.model.ToString("X8"),MenuTabs.FormatList(empty));
+            Say($"Stroj {pc.preset+1} nie ma ubran: pomijam go na liscie");
+        }catch(Exception ex) when(Recoverable(ex)){ Log("Preset check: "+ex.GetBaseException().Message); }
+    }
+
+    void QueueOutfit(int selected) {        pendingMenuAction=()=>{
             slot=selected;
             RunOutfitAction(false,false);
         };
@@ -486,8 +528,8 @@ public sealed class JohnLook : Script {
         if(ped==0 || !ENTITY.DOES_ENTITY_EXIST(ped) || ENTITY.IS_ENTITY_DEAD(ped) ||
            !PLAYER.IS_PLAYER_CONTROL_ON(PLAYER.PLAYER_ID()) || HUD.IS_PAUSE_MENU_ACTIVE() ||
            !CAM.IS_GAMEPLAY_CAM_RENDERING() || CAM.IS_SCREEN_FADED_OUT() || CAM.IS_SCREEN_FADING_OUT() ||
-           PED.IS_PED_ON_MOUNT(ped) || PED.IS_PED_IN_ANY_VEHICLE(ped,false) ||
-           PED.IS_PED_SWIMMING(ped) || PED.IS_PED_RAGDOLL(ped) ||
+           !RepairState(PED.IS_PED_ON_MOUNT(ped)&&capture,PED.IS_PED_IN_ANY_VEHICLE(ped,false),PED.IS_PED_SWIMMING(ped),PED.IS_PED_RAGDOLL(ped),false) ||
+           !RepairState(PED.IS_PED_ON_MOUNT(ped),false,false,false,repairOnHorse) ||
            Status<bool>("MissionProbe","InMissionScene") ||
            (Status<bool>("Activities","Busy")&&!Status<bool>("MissionProbe","StoryMission")))
              throw new InvalidOperationException("Poczekaj na koniec przerywnika lub aktywnosci i stan pieszo");
@@ -930,7 +972,7 @@ public sealed class JohnLook : Script {
         if(p==0 || !ENTITY.DOES_ENTITY_EXIST(p) || ENTITY.IS_ENTITY_DEAD(p) ||
            !PLAYER.IS_PLAYER_CONTROL_ON(PLAYER.PLAYER_ID()) || HUD.IS_PAUSE_MENU_ACTIVE() ||
            !CAM.IS_GAMEPLAY_CAM_RENDERING() || CAM.IS_SCREEN_FADED_OUT() || CAM.IS_SCREEN_FADING_OUT() ||
-           PED.IS_PED_ON_MOUNT(p) || PED.IS_PED_IN_ANY_VEHICLE(p,false) || PED.IS_PED_SWIMMING(p) || PED.IS_PED_RAGDOLL(p) ||
+           !RepairState(PED.IS_PED_ON_MOUNT(p),PED.IS_PED_IN_ANY_VEHICLE(p,false),PED.IS_PED_SWIMMING(p),PED.IS_PED_RAGDOLL(p),repairOnHorse) ||
            ENTITY.GET_ENTITY_MODEL(p)!=Profile.John || !Status<bool>("SelfLook","Swapped") ||
            Status<uint>("SelfLook","RealStoryModel")!=Profile.Arthur ||
            Status<bool>("MissionProbe","InMissionScene") ||
