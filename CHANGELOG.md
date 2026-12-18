@@ -1,5 +1,8 @@
 # JohnLook changelog
 
+## 1.5.12 Preview (not released)
+- Controller menu: D-pad down is read as the game's own inputs in play too (1812c: it never arrived); L3+R3 likewise.
+
 ## 1.5.11 Preview (not released)
 - Charles and Sadie (Co-op Appear as): the menu shows three outfit slots each (save / wear), files Charles-N.look and Sadie-N.look. No face repair for them.
 

@@ -105,7 +105,7 @@ public sealed class JohnLook : Script {
         Tick+=RunMenuAction;
         Tick+=AutoTick;
         if(padMenu) Tick+=PadTick;
-        Log($"JohnLook 1.5.11 preview / menu={menuKey} alt={altMenuKey} pad={(padMenu?padName:"off")} / Ctrl+PageDown or Ctrl+PageUp / Ctrl+F8 capture, Shift+F8 apply, Ctrl+Shift+F8 undo");
+        Log($"JohnLook 1.5.12 preview / menu={menuKey} alt={altMenuKey} pad={(padMenu?padName:"off")} / Ctrl+PageDown or Ctrl+PageUp / Ctrl+F8 capture, Shift+F8 apply, Ctrl+Shift+F8 undo");
         FirstRunStyle();
     }
     // A shipped or user-made Start.face becomes the active hair and beard style once; clothes are never touched here.
@@ -170,22 +170,25 @@ public sealed class JohnLook : Script {
     // Controller: the chosen buttons held ~1 s open the menu once per hold. Raw front-end inputs, so it works on foot and
     // on horseback. 1.5.9 used L3+R3 (the test: that is also Eagle Eye, and on a horse they are other inputs).
     const uint FrontendDown=0x05CA7C52, FrontendRB=0x17BEC168, FrontendSelect=0x171910DC, FrontendLS=0x43CDA5B0, FrontendRS=0x7DA48D2A;
-    static uint[] padCombo={FrontendDown};
+    // In play the D-pad reads as the game's own inputs, not the front-end ones (1812c: D-pad down never arrived).
+    const uint RevealHud=0xCF8A4ECA, SelectRadarMode=0x0F39B3D4, ExpandRadar=0xCF0B11DE, PadDuck=0xDB096B85, PadLookBehind=0x9959A6F0;
+    static readonly uint[] DownAny={FrontendDown,RevealHud,SelectRadarMode,ExpandRadar};
+    static uint[][] padCombo={DownAny};   // every group held; any input of a group counts
     static string padName="D-pad down";
     static bool SetPadCombo(string v) {
         switch(v.Trim().ToLowerInvariant()){
             case "no": case "off": case "0": case "false": return false;
-            case "l3r3": padCombo=new[]{FrontendLS,FrontendRS}; padName="L3+R3"; return true;
-            case "rbdown": padCombo=new[]{FrontendRB,FrontendDown}; padName="RB+D-pad down"; return true;
-            case "select": padCombo=new[]{FrontendSelect}; padName="View/Select"; return true;
-            default: padCombo=new[]{FrontendDown}; padName="D-pad down"; return true;   // Yes, DpadDown, anything else
+            case "l3r3": padCombo=new[]{new[]{FrontendLS,PadDuck},new[]{FrontendRS,PadLookBehind}}; padName="L3+R3"; return true;
+            case "rbdown": padCombo=new[]{new[]{FrontendRB},DownAny}; padName="RB+D-pad down"; return true;
+            case "select": padCombo=new[]{new[]{FrontendSelect}}; padName="View/Select"; return true;
+            default: padCombo=new[]{DownAny}; padName="D-pad down"; return true;   // Yes, DpadDown, anything else
         }
     }
     long padSince; bool padFired;
     static bool PadHeld(uint input) => PAD.IS_CONTROL_PRESSED(0,input) || PAD.IS_DISABLED_CONTROL_PRESSED(0,input);
     void PadTick(object sender,EventArgs e) {
         try {
-            if(PAD.IS_USING_KEYBOARD_AND_MOUSE(0) || !padCombo.All(PadHeld)) { padSince=0; padFired=false; return; }
+            if(PAD.IS_USING_KEYBOARD_AND_MOUSE(0) || !padCombo.All(g=>g.Any(PadHeld))) { padSince=0; padFired=false; return; }
             long now=Environment.TickCount64;
             if(padSince==0) padSince=now;
             if(padFired || now-padSince<1000) return;
