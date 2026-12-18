@@ -1,5 +1,9 @@
 # JohnLook changelog
 
+## 1.5.13 Preview (not released): tabs
+- The menu has four tabs, switched with LB/RB on a controller and Q/E or Left/Right on the keyboard, in the same list (no flicker): **Character** (Play as Arthur, John, Charles, Sadie, Online man, Online woman through Co-op Appear as; Be Charles / Sadie on an Online body), **Outfits** (John 1-5, Charles/Sadie 1-3 with Capture face, Co-op preset outfits for other characters), **Hair** (John's styles), **Settings** (face repair, companion face, companion skin, controller shortcut).
+- Keys and ini unchanged; the controller shortcut chosen in Settings is written to `[Controls] PadMenu` (the old file kept as JohnLook.ini.bak).
+
 ## 1.5.12 Preview (not released)
 - Controller menu: D-pad down is read as the game's own inputs in play too (1812c: it never arrived); L3+R3 likewise.
 - As Charles or Sadie (Appear as): **Capture face** saves the face, hair and body skin pieces with the game's category of each (`Charles.face` + `.cats`, `Sadie.face` + `.cats`); every piece is logged as `TAG`.
