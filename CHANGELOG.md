@@ -2,6 +2,10 @@
 
 ## 1.5.12 Preview (not released)
 - Controller menu: D-pad down is read as the game's own inputs in play too (1812c: it never arrived); L3+R3 likewise.
+- As Charles or Sadie (Appear as): **Capture face** saves the face, hair and body skin pieces with the game's category of each (`Charles.face` + `.cats`, `Sadie.face` + `.cats`); every piece is logged as `TAG`.
+- As an Online man or woman (Appear as): **Be Charles / Be Sadie** puts that face on the current RDO outfit; **Stop being** goes back to the Online face. Automatic repair after a clothes change (on by default, menu toggle). The companion's body skin is an experimental toggle (off by default).
+- A merge is refused when the outfit has two heads, the face has no single head, or the result would have more than one hair piece. The look before each change is saved as `before-<name>-online-*.look`.
+- Build adds `/unsafe+` (pieces and categories read together, so they line up).
 
 ## 1.5.11 Preview (not released)
 - Charles and Sadie (Co-op Appear as): the menu shows three outfit slots each (save / wear), files Charles-N.look and Sadie-N.look. No face repair for them.

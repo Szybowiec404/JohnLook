@@ -16,13 +16,16 @@ internal static class Profile {
     // Companions worn with Co-op Appear as (1.5.11): outfit slots only, no face repair (their heads are their own).
     public static readonly uint Charles=Joaat("cs_charlessmith"), Sadie=Joaat("cs_mrsadler");
     public static string CompanionName(uint model)=>model==Charles?"Charles":model==Sadie?"Sadie":null;
+    // Online bodies that can wear a companion's face (prototype): Charles on mp_male, Sadie on mp_female.
+    public static readonly uint MpMale=Joaat("mp_male"), MpFemale=Joaat("mp_female");
+    public static uint CompanionFor(uint online)=>online==MpMale?Charles:online==MpFemale?Sadie:0;
     public static uint Joaat(string s) {
         uint h=0;
         foreach(char c in s.ToLowerInvariant()){h+=c;h+=h<<10;h^=h>>6;}
         h+=h<<3;h^=h>>11;h+=h<<15;return h;
     }
     public static void Check(Appearance a) {
-        if((a.Model!=John && CompanionName(a.Model)==null) || a.Tags==null || a.Tags.Count<5 || a.Tags.Count>Appearance.MaxTags)
+        if((a.Model!=John && CompanionName(a.Model)==null && CompanionFor(a.Model)==0) || a.Tags==null || a.Tags.Count<5 || a.Tags.Count>Appearance.MaxTags)
             throw new InvalidDataException("Invalid John model or piece count");
         int parts=0;
         foreach(var t in a.Tags) if(t.Drawable!=0) parts++;
@@ -104,6 +107,7 @@ public sealed class JohnLook : Script {
         Tick+=Verify;
         Tick+=RunMenuAction;
         Tick+=AutoTick;
+        Tick+=CompanionTick;
         if(padMenu) Tick+=PadTick;
         Log($"JohnLook 1.5.12 preview / menu={menuKey} alt={altMenuKey} pad={(padMenu?padName:"off")} / Ctrl+PageDown or Ctrl+PageUp / Ctrl+F8 capture, Shift+F8 apply, Ctrl+Shift+F8 undo");
         FirstRunStyle();
@@ -224,8 +228,24 @@ public sealed class JohnLook : Script {
             var rows=new List<(string,Action)>();
             void Add(string label,Action act){int row=rows.Count;rows.Add((label,Keep(row,act)));}
             uint companion=WornCompanion();
+            if(OnlinePed(out uint online)!=0){
+                uint who=Profile.CompanionFor(online);
+                string wn=Profile.CompanionName(who);
+                bool active=File.Exists(ActivePath(online));
+                if(File.Exists(CompanionFacePath(who))) Add(active?$"Be {wn}: on (apply again)":$"Be {wn}",()=>pendingMenuAction=()=>BeCompanion(online,true));
+                else Add($"{wn}'s face not captured yet (Appear as {wn} first)",()=>{});
+                if(active) Add($"Stop being {wn}",()=>pendingMenuAction=()=>BeCompanion(online,false));
+                Add($"Automatic {wn} face: {(companionAuto?"On":"Off")}",()=>companionAuto=!companionAuto);
+                Add($"{wn}'s skin on the body: {(companionBody?"On":"Off")} (experimental)",()=>pendingMenuAction=()=>{companionBody=!companionBody;if(File.Exists(ActivePath(online)))ApplyCompanion(true);});
+                pick.GetMethod("Open",BindingFlags.Public|BindingFlags.Static).Invoke(null,
+                    new object[]{"JohnLook: "+wn,rows,(Action)(()=>reopenRow=-1),"Prototype: the companion's face on Online clothes (F10 > Character). B/Esc closes.",0,null,Math.Max(0,Math.Min(start,rows.Count-1))});
+                ourList=CurrentList();
+                if(!refresh)Log("Menu opened (Online "+wn+")");
+                return;
+            }
             if(companion!=0){
                 string name=Profile.CompanionName(companion);
+                Add($"Capture {name}'s face (for Online clothes)",()=>pendingMenuAction=()=>CaptureCompanionFace(companion));
                 for(int i=1;i<=3;i++){
                     int s=i;
                     if(File.Exists(CompanionPath(companion,s))) Add($"Wear {name} outfit {s}",()=>pendingMenuAction=()=>CompanionOutfit(companion,s,false));
@@ -370,6 +390,138 @@ public sealed class JohnLook : Script {
             Log($"Companion wear {name} {s} ID={target.Signature():X8}");
         } catch(Exception ex) when(Recoverable(ex)) { Say(ex.GetBaseException().Message); Log("Companion outfit: "+ex.GetBaseException().Message); }
     }
+
+    // ---- Charles and Sadie on an Online body (prototype, 18 Dec): the companion's face and hair (and, optionally, skin)
+    // on RDO clothes. The face is read from the companion model itself, with the game's category of every piece, so no
+    // hash table is needed; the Online outfit's categories are read live the same way when merging.
+    static readonly uint BodiesUpper=Profile.Joaat("bodies_upper"), BodiesLower=Profile.Joaat("bodies_lower");
+    static string CompanionFacePath(uint companion)=>Path.Combine(Root,$"{Profile.CompanionName(companion)}.face");
+    static string ActivePath(uint online)=>Path.Combine(Root,online==Profile.MpMale?"Online-man.companion":"Online-woman.companion");
+    bool companionAuto=true, companionBody;
+
+    // Pieces with the game's category of each (same index for both calls, so they line up).
+    static unsafe (Appearance a,uint[] cats) CaptureCats(int ped){
+        int n=PED._GET_NUM_COMPONENTS_IN_PED(ped);
+        var a=new Appearance{Model=ENTITY.GET_ENTITY_MODEL(ped),Tags=new()};
+        var cats=new List<uint>();
+        for(int i=0;i<n&&a.Tags.Count<Appearance.MaxTags;i++){
+            uint d=0,al=0,nm=0,mt=0,pal=0; int t0=0,t1=0,t2=0;
+            if(!PED.GET_META_PED_ASSET_GUIDS(ped,i,&d,&al,&nm,&mt))continue;
+            PED.GET_META_PED_ASSET_TINT(ped,i,&pal,&t0,&t1,&t2);
+            a.Tags.Add(new MetaTag{Drawable=d,Albedo=al,Normal=nm,Material=mt,Palette=pal,Tint0=(byte)t0,Tint1=(byte)t1,Tint2=(byte)t2});
+            cats.Add(PED._GET_PED_COMPONENT_CATEGORY_BY_INDEX(ped,i));
+        }
+        return (a,cats.ToArray());
+    }
+    static string TagLine(string who,uint cat,MetaTag t)=>$"TAG {who} cat={cat:X8} d={t.Drawable:X8} a={t.Albedo:X8} n={t.Normal:X8} m={t.Material:X8} p={t.Palette:X8} t={t.Tint0},{t.Tint1},{t.Tint2}";
+    static bool CompanionPart(uint cat,bool body)=>Face(cat)||(body&&(cat==BodiesUpper||cat==BodiesLower));
+
+    // The companion's pieces only (face, hair, beard; skin when `body`): exactly one head.
+    static (Appearance face,uint[] cats) CompanionFace(Appearance a,uint[] cats,bool body){
+        if(cats.Length!=a.Tags.Count) throw new InvalidDataException("Niezgodna lista kategorii");
+        var f=new Appearance{Model=a.Model,Tags=new()}; var fc=new List<uint>();
+        for(int i=0;i<cats.Length;i++) if(CompanionPart(cats[i],body)){f.Tags.Add(a.Tags[i]);fc.Add(cats[i]);}
+        int heads=fc.Count(c=>c==Head);
+        if(heads!=1) throw new InvalidDataException($"Wzorzec twarzy ma {heads} glow");
+        return (f,fc.ToArray());
+    }
+    // Online clothes + companion face: the outfit's face pieces (and skin when `body`) are replaced by the companion's.
+    static Appearance CompanionMerge(Appearance outfit,uint[] outfitCats,Appearance face,uint[] faceCats,bool body){
+        if(outfitCats.Length!=outfit.Tags.Count||faceCats.Length!=face.Tags.Count) throw new InvalidDataException("Niezgodna lista kategorii");
+        if(faceCats.Count(c=>c==Head)!=1) throw new InvalidDataException("Bledny wzorzec twarzy");
+        int outfitHeads=outfitCats.Count(c=>c==Head);
+        if(outfitHeads>1) throw new InvalidDataException($"Stroj ma {outfitHeads} glowy");
+        bool haveBody=faceCats.Any(c=>c==BodiesUpper||c==BodiesLower);
+        var b=new Appearance{Model=outfit.Model,Tags=new()};
+        for(int i=0;i<outfitCats.Length;i++) if(!CompanionPart(outfitCats[i],body&&haveBody)) b.Tags.Add(outfit.Tags[i]);
+        for(int i=0;i<faceCats.Length;i++) if(CompanionPart(faceCats[i],body)) b.Tags.Add(face.Tags[i]);
+        var all=new List<uint>();
+        for(int i=0;i<outfitCats.Length;i++) if(!CompanionPart(outfitCats[i],body&&haveBody)) all.Add(outfitCats[i]);
+        for(int i=0;i<faceCats.Length;i++) if(CompanionPart(faceCats[i],body)) all.Add(faceCats[i]);
+        int heads=all.Count(c=>c==Head), hair=all.Count(c=>c==Hair);
+        if(heads!=1||hair>1) throw new InvalidDataException($"Scalenie da {heads} glowy i {hair} wlosy");
+        Profile.Check(b); return b;
+    }
+    // Does the worn look already carry the companion's pieces?
+    static bool CompanionOn(Appearance a,uint[] cats,Appearance face,uint[] faceCats,bool body){
+        for(int j=0;j<faceCats.Length;j++){
+            if(!CompanionPart(faceCats[j],body)) continue;
+            bool found=false;
+            for(int i=0;i<cats.Length&&!found;i++) found=cats[i]==faceCats[j]&&SameTag(a.Tags[i],face.Tags[j]);
+            if(!found) return false;
+        }
+        return true;
+    }
+    static void SaveCats(string path,uint[] cats)=>File.WriteAllLines(path+".cats",cats.Select(c=>c.ToString("X8")));
+    static uint[] ReadCats(string path)=>File.ReadAllLines(path+".cats").Where(l=>l.Trim()!="").Select(l=>Convert.ToUInt32(l.Trim(),16)).ToArray();
+
+    static int OnlinePed(out uint online){
+        online=0;
+        int p=PLAYER.PLAYER_PED_ID();
+        if(p==0||!ENTITY.DOES_ENTITY_EXIST(p)||ENTITY.IS_ENTITY_DEAD(p)||!Status<bool>("SelfLook","Swapped"))return 0;
+        uint m=ENTITY.GET_ENTITY_MODEL(p);
+        if(Profile.CompanionFor(m)==0)return 0;
+        online=m; return p;
+    }
+    void CaptureCompanionFace(uint companion){
+        string name=Profile.CompanionName(companion);
+        try{
+            int ped=PLAYER.PLAYER_PED_ID();
+            if(WornCompanion()!=companion||PED.IS_PED_ON_MOUNT(ped)||HUD.IS_PAUSE_MENU_ACTIVE()) throw new InvalidOperationException($"Stan pieszo jako {name} (Appear as)");
+            var (a,cats)=CaptureCats(ped);
+            for(int i=0;i<cats.Length;i++) Log(TagLine(name,cats[i],a.Tags[i]));
+            var (face,fc)=CompanionFace(a,cats,true);   // skin is kept in the file; using it is a menu choice
+            Directory.CreateDirectory(Root);
+            string path=CompanionFacePath(companion);
+            Profile.Save(path,face); SaveCats(path,fc);
+            Say($"Zapisano twarz {name}: {face.Tags.Count} czesci ({fc.Count(c=>c==BodiesUpper||c==BodiesLower)} skory)");
+        }catch(Exception ex) when(Recoverable(ex)){ Say(ex.GetBaseException().Message); Log("Companion face capture: "+ex.GetBaseException().Message); }
+    }
+    void BeCompanion(uint online,bool on){
+        try{
+            if(!on){ if(File.Exists(ActivePath(online)))File.Delete(ActivePath(online)); Say("Wlasna twarz postaci Online"); return; }
+            uint companion=Profile.CompanionFor(online);
+            string path=CompanionFacePath(companion);
+            if(!File.Exists(path)) throw new InvalidOperationException($"Najpierw: Appear as {Profile.CompanionName(companion)} > Capture face");
+            File.WriteAllText(ActivePath(online),Profile.CompanionName(companion));
+            ApplyCompanion(true);
+        }catch(Exception ex) when(Recoverable(ex)){ Say(ex.GetBaseException().Message); Log("Companion on: "+ex.GetBaseException().Message); }
+    }
+    // Puts the companion's face on the worn Online outfit; `force` from the menu, else only when it's missing.
+    bool ApplyCompanion(bool force){
+        int ped=OnlinePed(out uint online);
+        if(ped==0||!File.Exists(ActivePath(online))) return false;
+        uint companion=Profile.CompanionFor(online);
+        string name=Profile.CompanionName(companion), path=CompanionFacePath(companion);
+        var face=Profile.Read(path); var fc=ReadCats(path);
+        var (a,cats)=CaptureCats(ped);
+        if(!force&&CompanionOn(a,cats,face,fc,companionBody)) return false;
+        Appearance merged;
+        try{ merged=CompanionMerge(a,cats,face,fc,companionBody); }
+        catch(InvalidDataException ex){ Log($"Companion merge refused ({name}): {ex.Message}"); throw; }
+        for(int i=0;i<cats.Length;i++) Log(TagLine("outfit",cats[i],a.Tags[i]));
+        Profile.Save(Path.Combine(Root,$"before-{name}-online-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+".look"),a);
+        Mod("Looks").GetMethod("Apply",BindingFlags.Static|BindingFlags.Public).Invoke(null,new object[]{ped,merged});
+        Log($"Companion {name} on {(online==Profile.MpMale?"mp_male":"mp_female")}: {merged.Tags.Count} pieces, skin={(companionBody?"companion":"online")}");
+        if(force) Say($"{name}: twarz na stroju Online");
+        return true;
+    }
+    long companionScanAt; uint companionBlocked;
+    void CompanionTick(object sender,EventArgs e){
+        long now=Environment.TickCount64;
+        if(!companionAuto||now<companionScanAt||now-lastAction<2200) return;
+        companionScanAt=now+1000;
+        try{
+            int ped=OnlinePed(out uint online);
+            if(ped==0||!File.Exists(ActivePath(online))||PED.IS_PED_ON_MOUNT(ped)||HUD.IS_PAUSE_MENU_ACTIVE()||
+               Status<bool>("MissionProbe","InMissionScene")) return;
+            var sig=Looks(ped);
+            if(sig==companionBlocked) return;
+            companionBlocked=sig;   // one try per look: a refused merge isn't retried until the outfit changes
+            if(ApplyCompanion(false)) companionBlocked=Looks(ped);
+        }catch(Exception ex) when(Recoverable(ex)){ companionScanAt=now+5000; Log("Companion auto wait "+ex.GetBaseException().Message); }
+    }
+    static uint Looks(int ped)=>CaptureCats(ped).a.Signature();
 
     // Preserve all non-facial tags including the shirt-matched torso and legs.
     const uint Head=0x378AD10C, Hair=0x864B03AE;

@@ -16,7 +16,7 @@ foreach ($reference in $references) { if (-not (Test-Path -LiteralPath $referenc
 $bin = Join-Path $PSScriptRoot 'bin'
 $null = New-Item -ItemType Directory -Path $bin -Force
 $output = Join-Path $bin 'JohnLook.dll'
-$arguments = @('/nologo','/nostdlib+','/noconfig','/deterministic+','/parallel-','/optimize+','/langversion:12','/target:library',"/out:$output")
+$arguments = @('/nologo','/nostdlib+','/noconfig','/deterministic+','/parallel-','/optimize+','/unsafe+','/langversion:12','/target:library',"/out:$output")
 $arguments += $references | ForEach-Object { "/r:$_" }
 $arguments += Join-Path $PSScriptRoot 'JohnLook.cs'
 & $Dotnet $csc @arguments
