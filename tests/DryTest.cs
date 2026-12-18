@@ -90,7 +90,13 @@ static class DryTest {
         Check(Key("f8","Scroll")=="F8","menu key: F8, case ignored");
         Check(Key("Insert","F8")=="Insert","menu key: named key");
         Check(Key("None","F8")=="None"&&Key("off","F8")=="None","menu key: None/Off turns the second key off");
-        Console.WriteLine(fails==0?"ALL PASS":$"{fails} FAILED");
+        // 1.5.11 companions: model hashes by name (joaat), and only John, Charles and Sadie pass the profile check.
+        var prof2=jl.Assembly.GetType("Piec.Profile");
+        uint J(string n)=>(uint)prof2.GetMethod("Joaat").Invoke(null,new object[]{n});
+        Check(J("player_three")==0x00B69710u&&J("PLAYER_ZERO")==0x0D7114C9u,"joaat: John and Arthur model hashes");
+        Check((string)prof2.GetMethod("CompanionName").Invoke(null,new object[]{J("CS_charlessmith")})=="Charles"
+              &&(string)prof2.GetMethod("CompanionName").Invoke(null,new object[]{J("cs_mrsadler")})=="Sadie"
+              &&prof2.GetMethod("CompanionName").Invoke(null,new object[]{0x0D7114C9u})==null,"companions: Charles and Sadie only");        Console.WriteLine(fails==0?"ALL PASS":$"{fails} FAILED");
         return fails;
     }
 }

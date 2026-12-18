@@ -13,8 +13,16 @@ using RDR2Coop.Net;
 namespace Piec {
 internal static class Profile {
     public const uint John=0x00B69710, Arthur=0x0D7114C9;
+    // Companions worn with Co-op Appear as (1.5.11): outfit slots only, no face repair (their heads are their own).
+    public static readonly uint Charles=Joaat("cs_charlessmith"), Sadie=Joaat("cs_mrsadler");
+    public static string CompanionName(uint model)=>model==Charles?"Charles":model==Sadie?"Sadie":null;
+    public static uint Joaat(string s) {
+        uint h=0;
+        foreach(char c in s.ToLowerInvariant()){h+=c;h+=h<<10;h^=h>>6;}
+        h+=h<<3;h^=h>>11;h+=h<<15;return h;
+    }
     public static void Check(Appearance a) {
-        if(a.Model!=John || a.Tags==null || a.Tags.Count<5 || a.Tags.Count>Appearance.MaxTags)
+        if((a.Model!=John && CompanionName(a.Model)==null) || a.Tags==null || a.Tags.Count<5 || a.Tags.Count>Appearance.MaxTags)
             throw new InvalidDataException("Invalid John model or piece count");
         int parts=0;
         foreach(var t in a.Tags) if(t.Drawable!=0) parts++;
@@ -97,7 +105,7 @@ public sealed class JohnLook : Script {
         Tick+=RunMenuAction;
         Tick+=AutoTick;
         if(padMenu) Tick+=PadTick;
-        Log($"JohnLook 1.5.10 preview / menu={menuKey} alt={altMenuKey} pad={(padMenu?padName:"off")} / Ctrl+PageDown or Ctrl+PageUp / Ctrl+F8 capture, Shift+F8 apply, Ctrl+Shift+F8 undo");
+        Log($"JohnLook 1.5.11 preview / menu={menuKey} alt={altMenuKey} pad={(padMenu?padName:"off")} / Ctrl+PageDown or Ctrl+PageUp / Ctrl+F8 capture, Shift+F8 apply, Ctrl+Shift+F8 undo");
         FirstRunStyle();
     }
     // A shipped or user-made Start.face becomes the active hair and beard style once; clothes are never touched here.
@@ -212,6 +220,21 @@ public sealed class JohnLook : Script {
             }
             var rows=new List<(string,Action)>();
             void Add(string label,Action act){int row=rows.Count;rows.Add((label,Keep(row,act)));}
+            uint companion=WornCompanion();
+            if(companion!=0){
+                string name=Profile.CompanionName(companion);
+                for(int i=1;i<=3;i++){
+                    int s=i;
+                    if(File.Exists(CompanionPath(companion,s))) Add($"Wear {name} outfit {s}",()=>pendingMenuAction=()=>CompanionOutfit(companion,s,false));
+                    else Add($"{name} outfit {s} is empty",()=>{});
+                    Add($"Save current outfit to {name} {s}",()=>pendingMenuAction=()=>CompanionOutfit(companion,s,true));
+                }
+                pick.GetMethod("Open",BindingFlags.Public|BindingFlags.Static).Invoke(null,
+                    new object[]{"JohnLook: "+name,rows,(Action)(()=>reopenRow=-1),"Outfit slots for "+name+". Change clothes with F10 > Appear as outfits, then save. B/Esc closes.",0,null,Math.Max(0,Math.Min(start,rows.Count-1))});
+                ourList=CurrentList();
+                if(!refresh)Log("Menu opened ("+name+")");
+                return;
+            }
             for(int i=1;i<=5;i++){
                 int selected=i;
                 string path=Path.Combine(Root,i==1?"John.look":$"John-{i}.look");
@@ -289,7 +312,7 @@ public sealed class JohnLook : Script {
     }
     static void Apply(int ped,Appearance a) {
         Profile.Check(a);
-        if(PLAYER.PLAYER_PED_ID()!=ped || ENTITY.GET_ENTITY_MODEL(ped)!=Profile.John ||
+        if(PLAYER.PLAYER_PED_ID()!=ped || ENTITY.GET_ENTITY_MODEL(ped)!=a.Model ||
            !Status<bool>("SelfLook","Swapped")) throw new InvalidOperationException("Model changed");
         Mod("Looks").GetMethod("Apply",BindingFlags.Static|BindingFlags.Public).Invoke(null,new object[]{ped,a});
     }
@@ -310,6 +333,39 @@ public sealed class JohnLook : Script {
         if(model!=Profile.John || (capture ? (worn || story!=Profile.John) : (!worn || story!=Profile.Arthur)))
             throw new InvalidOperationException(capture ? "Wczytaj Johna z epilogu, Appear as puste" : "Arthur > Appear as > John Marston");
         return ped;
+    }
+
+    // ---- Charles and Sadie (Co-op Appear as): three outfit slots each, worn as the pieces were saved ----
+    static uint WornCompanion() {
+        int p=PLAYER.PLAYER_PED_ID();
+        if(p==0 || !ENTITY.DOES_ENTITY_EXIST(p) || !Status<bool>("SelfLook","Swapped")) return 0;
+        uint m=ENTITY.GET_ENTITY_MODEL(p);
+        return Profile.CompanionName(m)!=null?m:0;
+    }
+    static string CompanionPath(uint model,int s)=>Path.Combine(Root,$"{Profile.CompanionName(model)}-{s}.look");
+    void CompanionOutfit(uint model,int s,bool save) {
+        long now=Environment.TickCount64;
+        if(now-lastAction<1900) { Say("Poczekaj chwile po poprzedniej zmianie"); return; }
+        lastAction=now;
+        string name=Profile.CompanionName(model);
+        try {
+            int ped=PLAYER.PLAYER_PED_ID();
+            if(WornCompanion()!=model || ENTITY.IS_ENTITY_DEAD(ped) || PED.IS_PED_ON_MOUNT(ped) || PED.IS_PED_IN_ANY_VEHICLE(ped,false) ||
+               HUD.IS_PAUSE_MENU_ACTIVE() || Status<bool>("MissionProbe","InMissionScene"))
+                throw new InvalidOperationException($"Stan pieszo jako {name} (Appear as)");
+            Directory.CreateDirectory(Root);
+            string path=CompanionPath(model,s);
+            var original=Capture(ped);
+            if(save){ Profile.Save(path,original); Say($"Zapisano stroj {name} {s}/3, czesci {original.Tags.Count}"); Log($"Companion save {name} {s} ID={original.Signature():X8}"); return; }
+            if(!File.Exists(path)) throw new InvalidOperationException($"Stroj {name} {s}/3 pusty");
+            var target=Profile.Read(path);
+            if(SameAppearance(target,original)) { Say("Ten wyglad jest juz aktywny"); return; }
+            Profile.Save(Path.Combine(Root,$"before-{name}-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+".look"),original);
+            try { Apply(ped,target); }
+            catch(Exception ex) when(Recoverable(ex)) { try { Apply(ped,original); } catch(Exception f) when(Recoverable(f)) { Log("Companion rollback error "+f); } throw; }
+            Say($"{name}: stroj {s}/3");
+            Log($"Companion wear {name} {s} ID={target.Signature():X8}");
+        } catch(Exception ex) when(Recoverable(ex)) { Say(ex.GetBaseException().Message); Log("Companion outfit: "+ex.GetBaseException().Message); }
     }
 
     // Preserve all non-facial tags including the shirt-matched torso and legs.

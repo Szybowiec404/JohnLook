@@ -1,5 +1,8 @@
 # JohnLook changelog
 
+## 1.5.11 Preview (not released)
+- Charles and Sadie (Co-op Appear as): the menu shows three outfit slots each (save / wear), files Charles-N.look and Sadie-N.look. No face repair for them.
+
 ## 1.5.10 Preview (not released)
 - Controller menu: hold D-pad down ~1 s by default (`PadMenu=DpadDown`; also `RBDown`, `Select`, `L3R3`, `No`). Raw front-end inputs, so it works on horseback. 1.5.9's L3+R3 was also Eagle Eye.
 - The menu no longer flickers after a choice: the next list opens in the same call and is refreshed in place after the action.
