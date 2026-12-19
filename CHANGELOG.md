@@ -1,5 +1,8 @@
 # JohnLook changelog
 
+## 1.6.2 Preview
+- Optional Jack (~14) appearance through the separately installed `player_jack` addon ped. Keep the chosen native preset and apply scale 0.96 on the player and on Co-op copies that use this model. RDR1 speech is provided by the separately installed JackVoice support for `player_jack`.
+
 ## 1.6.1 Preview
 - Play as Hosea, Javier, Dutch, Abigail, or epilogue Jack in either menu. Outfits shows the selected character's native presets, using the game's count and skipping outfits found empty.
 - Catch short horse-wheel input, keep the current repair when mounting, and cancel writes for unverified outfits. Compare clothing when confirming a wardrobe choice and wait until the wardrobe closes before requesting the chosen model again.

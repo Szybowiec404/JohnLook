@@ -16,6 +16,8 @@ internal static class Profile {
     public const uint John=0x00B69710, Arthur=0x0D7114C9;
     // Companions worn with Co-op Appear as (1.5.11): outfit slots only, no face repair (their heads are their own).
     public static readonly uint Charles=Joaat("cs_charlessmith"), Sadie=Joaat("cs_mrsadler");
+    public const string OlderJackModelName="player_jack";
+    public static readonly uint OlderJack=Joaat(OlderJackModelName);
     public static string CompanionName(uint model)=>model==Charles?"Charles":model==Sadie?"Sadie":null;
     // Online bodies that can wear a companion's face (prototype): Charles on mp_male, Sadie on mp_female.
     public static readonly uint MpMale=Joaat("mp_male"), MpFemale=Joaat("mp_female");
@@ -111,7 +113,7 @@ internal static class Profile {
 }
 // ---- 1.5.13 menu tabs: what each tab lists for the character worn now. Pure (DryTest): rows are (label, id) and the
 // script maps an id to its action. One list; switching a tab replaces it in place (no frame without a menu).
-internal enum Who { Arthur, John, Charles, Sadie, OnlineMan, OnlineWoman, Hosea, Javier, Dutch, Abigail, Jack, Other }
+internal enum Who { Arthur, John, Charles, Sadie, OnlineMan, OnlineWoman, Hosea, Javier, Dutch, Abigail, Jack, OlderJack, Other }
 internal sealed class MenuState {
     public Who Who=Who.Arthur;
     public bool OwnJohn;                       // John is the story character (epilogue): his own look, no Appear as
@@ -124,6 +126,7 @@ internal sealed class MenuState {
     public string Pad="D-pad down";
     public string Foreign="Online";             // Charles/Sadie in clothes not their own: Online | Body | Off
     public bool Graphic;                       // 1.5.14: [Controls] Gui=Graphic (drawn panel) or List (Co-op's list)
+    public bool OlderJackAvailable;
 }
 internal static class MenuTabs {
     public static readonly string[] Names={"Character","Outfits","Hair","Settings"};
@@ -131,10 +134,12 @@ internal static class MenuTabs {
         (Who.Arthur,"Arthur","PLAYER_ZERO"),(Who.John,"John","PLAYER_THREE"),(Who.Charles,"Charles","CS_charlessmith"),
         (Who.Sadie,"Sadie","CS_mrsadler"),(Who.OnlineMan,"Online man","mp_male"),(Who.OnlineWoman,"Online woman","mp_female"),
         (Who.Hosea,"Hosea","CS_hoseamatthews"),(Who.Javier,"Javier","CS_javierescuella"),(Who.Dutch,"Dutch","CS_dutch"),
-        (Who.Abigail,"Abigail","CS_abigailroberts"),(Who.Jack,"Jack","CS_jackmarston_teen")};
+        (Who.Abigail,"Abigail","CS_abigailroberts"),(Who.Jack,"Jack","CS_jackmarston_teen"),
+        (Who.OlderJack,"Jack (~14)",Profile.OlderJackModelName)};
     static readonly Dictionary<uint,Who> CharacterModels=Characters.ToDictionary(c=>Profile.Joaat(c.model),c=>c.who);
     public static Who CharacterOf(uint model)=>CharacterModels.TryGetValue(model,out var who)?who:Who.Other;
-    public static bool StoryPresetCharacter(Who who)=>who is Who.Hosea or Who.Javier or Who.Dutch or Who.Abigail or Who.Jack;
+    public static bool StoryPresetCharacter(Who who)=>who is Who.Hosea or Who.Javier or Who.Dutch or Who.Abigail or Who.Jack or Who.OlderJack;
+    public static bool ShowCharacter(Who who,bool olderJackAvailable)=>who!=Who.OlderJack||olderJackAvailable;
     public static readonly string[] PadMenus={"DpadDown","RBDown","Select","L3R3","No"};
     // Co-op's preset outfits worth listing: those not known to be empty (1812: John's 25-32 have no clothes).
     public static List<int> UsablePresets(int count,ISet<int> empty){ var l=new List<int>(); for(int i=0;i<count;i++) if(empty==null||!empty.Contains(i)) l.Add(i); return l; }
@@ -150,7 +155,9 @@ internal static class MenuTabs {
         bool john=s.Who==Who.John;
         switch(tab){
         case 0:
-            foreach(var c in Characters) r.Add(($"Play as {c.label}{(c.who==s.Who?" (now)":"")}","play:"+c.model));
+            foreach(var c in Characters)
+                if(ShowCharacter(c.who,s.OlderJackAvailable))
+                    r.Add(($"Play as {c.label}{(c.who==s.Who?" (now)":"")}","play:"+c.model));
             if(s.Who==Who.OnlineMan||s.Who==Who.OnlineWoman){
                 string n=Companion(s.Who);
                 if(!s.FaceCaptured) r.Add(($"Be {n}: face not captured yet (Play as {n}, Outfits > Capture face)","note"));
@@ -223,7 +230,7 @@ internal enum GuiCmd { Up, Down, TabLeft, TabRight }
 internal static class GuiModel {
     public const int Visible=9;                // rows on screen; the list scrolls past that
     public static readonly string[] Tiles=MenuTabs.Characters.Select(c=>c.who switch {
-        Who.OnlineMan=>"Man", Who.OnlineWoman=>"Woman", _=>c.label
+        Who.OnlineMan=>"Man", Who.OnlineWoman=>"Woman", Who.OlderJack=>"Jack ~14", _=>c.label
     }).ToArray();
     public static bool ParseGraphic(string v)=>(v??"").Split(new[]{";","#","//"},StringSplitOptions.None)[0].Trim().Equals("Graphic",StringComparison.OrdinalIgnoreCase);
     public static int Tile(Who w)=>Array.FindIndex(MenuTabs.Characters,c=>c.who==w);
@@ -300,9 +307,9 @@ internal sealed class CoopContract {
             var method=Find(type)?.GetMethod(name,StaticMembers,null,args,null);
             Add(type,name,method?.ReturnType==result?method:null,required);
         }
-        void Field(string type,string name,Type value){
+        void Field(string type,string name,Type value,bool required=true){
             var field=Find(type)?.GetField(name,StaticMembers);
-            Add(type,name,field?.FieldType==value?field:null,true);
+            Add(type,name,field?.FieldType==value?field:null,required);
         }
         Prop("SelfLook","Swapped",typeof(bool));
         Prop("SelfLook","RealStoryModel",typeof(uint));
@@ -317,6 +324,7 @@ internal sealed class CoopContract {
         Prop("PickList","Current",Find("PickList"));
         Field("SelfLook","_outfit",typeof(int));
         Field("SelfLook","_ownLook",typeof(Appearance));
+        Field("Peds","Ours",typeof(HashSet<int>),false);
         Method("SelfLook","Want",typeof(void),true,typeof(uint));
         Method("SelfLook","Redress",typeof(void),true);
         Method("Looks","Capture",typeof(Appearance),true,typeof(int));
@@ -395,6 +403,7 @@ public sealed class JohnLook : Script {
         Tick+=RunMenuAction;
         Tick+=WheelTick;
         Tick+=AutoTick;
+        Tick+=JackScaleTick;
         Tick+=CompanionTick;
         Tick+=ForeignTick;
         Tick+=PresetCheckTick;
@@ -403,7 +412,7 @@ public sealed class JohnLook : Script {
         Tick+=PadTick;   // checks padMenu: the Settings tab can turn it on
         Tick+=TabTick;
         Tick+=GuiTick;   // 1.5.14 graphic panel: draws and reads the pad only while it is open
-        Log($"JohnLook 1.6.1 preview / gui={(gui?"Graphic":"List")} / menu={menuKey} alt={altMenuKey} pad={(padMenu?padName:"off")} / Ctrl+PageDown or Ctrl+PageUp / Ctrl+F8 capture, Shift+F8 apply, Ctrl+Shift+F8 undo");
+        Log($"JohnLook 1.6.2 preview / gui={(gui?"Graphic":"List")} / menu={menuKey} alt={altMenuKey} pad={(padMenu?padName:"off")} / Ctrl+PageDown or Ctrl+PageUp / Ctrl+F8 capture, Shift+F8 apply, Ctrl+Shift+F8 undo");
         CheckCoopContract(Environment.TickCount64);
         try { Profile.TrimLegacyBackups(Root); }
         catch(Exception ex) when(Recoverable(ex)){ Log("Backup cleanup: "+ex.GetBaseException().Message); }
@@ -551,6 +560,7 @@ public sealed class JohnLook : Script {
         uint m=p!=0&&ENTITY.DOES_ENTITY_EXIST(p)?ENTITY.GET_ENTITY_MODEL(p):0;
         bool swapped=Status<bool>("SelfLook","Swapped");
         s.Who=MenuTabs.CharacterOf(m);
+        s.OlderJackAvailable=IsOlderJackAvailable();
         s.OwnJohn=!swapped&&m==Profile.John;
         for(int i=1;i<=5;i++)s.JohnSlots[i]=File.Exists(Path.Combine(Root,i==1?"John.look":$"John-{i}.look"));
         for(int i=1;i<=3;i++)s.Styles[i]=File.Exists(StyleSlotPath(i));
@@ -597,18 +607,37 @@ public sealed class JohnLook : Script {
         }
     }
     // Co-op Appear as, as F10 > Character > Appear as saves it. The story character itself is "own" (empty).
+    static bool IsOlderJackAvailable()=>STREAMING.IS_MODEL_IN_CDIMAGE(Profile.OlderJack)&&STREAMING.IS_MODEL_A_PED(Profile.OlderJack);
+    int savedJackPreset;
+    long jackPresetUntil;
     void PlayAs(string model){
         try{
             uint story=Status<uint>("SelfLook","RealStoryModel");
             uint hash=Profile.Joaat(model);
+            if(hash==Profile.OlderJack&&!IsOlderJackAvailable())
+                throw new InvalidOperationException("Jack Marston - 1914 is required for Jack (~14)");
             if(MenuTabs.StoryPresetCharacter(MenuTabs.CharacterOf(hash))&&
+               hash!=Profile.OlderJack&&
                (!STREAMING.IS_MODEL_IN_CDIMAGE(hash)||!STREAMING.IS_MODEL_VALID(hash)))
                 throw new InvalidOperationException($"Model {model} is unavailable in this game");
             string value=hash==story?"":model;
+            bool enteringOlderJack=hash==Profile.OlderJack&&WantedModel()!=hash;
             CoopSave(null,null,value);
+            if(enteringOlderJack&&WantedModel()==hash){
+                savedJackPreset=ParseJackPreset(ReadIni("Jack","Preset","1"));
+                jackPresetUntil=Environment.TickCount64+10000;
+                string gameDir=Path.GetDirectoryName(Environment.ProcessPath??"");
+                if(!HasJackVoice(gameDir))
+                    Say("Jack voice files are missing. Jack (~14) uses the installed model; RDR1 speech needs JackVoice.");
+                else Log("JackVoice files found; speech is handled by the external ASI");
+            }
             Log($"Play as {model} (AppearAs={(value==""?"own":value)})");
         }catch(Exception ex) when(Recoverable(ex)){ Say("Appear as unavailable: "+ex.GetBaseException().Message); }
     }
+    static int ParseJackPreset(string value)=>int.TryParse(value,NumberStyles.None,CultureInfo.InvariantCulture,out int preset)&&
+        preset>=1&&preset<=200?preset-1:0;
+    static bool HasJackVoice(string gameDir)=>!string.IsNullOrEmpty(gameDir)&&File.Exists(Path.Combine(gameDir,"JackVoice.asi"))&&
+        Directory.Exists(Path.Combine(gameDir,"JackVoice"));
     static void CoopSave(string section,string key,string value){
         if(section==null) CoopMethod("SettingsTab","SaveAppear").Invoke(null,new object[]{value,false});
         else if(!(bool)CoopMethod("SettingsTab","Save").Invoke(null,new object[]{section,key,value}))
@@ -656,6 +685,7 @@ public sealed class JohnLook : Script {
             if(ped==0||!ENTITY.DOES_ENTITY_EXIST(ped)||ENTITY.GET_ENTITY_MODEL(ped)!=model||
                !Status<bool>("SelfLook","Swapped")||preset<0||preset>=Status<int>("SelfLook","OutfitCount"))
                 throw new InvalidOperationException("The selected character or outfit is no longer available");
+            if(model==Profile.OlderJack)jackPresetUntil=0;
             CoopSave("Coop","AppearOutfit",preset.ToString());
             presetCheck=(model,preset,Environment.TickCount64+2000);
         }catch(Exception ex) when(Recoverable(ex)){ Say("Outfit unavailable: "+ex.GetBaseException().Message); }
@@ -670,7 +700,11 @@ public sealed class JohnLook : Script {
             var (a,cats)=CaptureCats(ped);
             int clothes=ClothingPieces(cats);
             Log($"Preset {pc.preset+1} on {pc.model:X8}: {a.Tags.Count} pieces, {clothes} clothing");
-            if(clothes>0) return;
+            if(clothes>0){
+                if(pc.model==Profile.OlderJack&&HeadOf(a,cats)!=0&&a.Tags.Count==PED._GET_NUM_COMPONENTS_IN_PED(ped))
+                    SaveIni("Jack","Preset",(pc.preset+1).ToString(CultureInfo.InvariantCulture));
+                return;
+            }
             var empty=EmptyPresetsFor(pc.model); empty.Add(pc.preset);
             SaveIni("Presets",pc.model==Profile.John?"John":pc.model.ToString("X8"),MenuTabs.FormatList(empty));
             Say($"Stroj {pc.preset+1} nie ma ubran: pomijam go na liscie");
@@ -802,7 +836,8 @@ public sealed class JohnLook : Script {
         GSel=C(225,58,55,50), GInk=C(255,237,233,223), GWhite=C(255,255,255,255), GDim=C(255,150,145,135), GGold=C(255,214,174,72),
         GTile=C(230,40,38,35), GTileOn=C(240,150,28,26), GRule=C(220,90,85,78);
     const float GX=40f, GY=60f, GW=540f, GRowH=30f;
-    static string WhoLabel(MenuState s)=>s.Who switch{Who.OnlineMan=>"Online man",Who.OnlineWoman=>"Online woman",Who.Other=>"another character",_=>s.Who.ToString()}
+    static string WhoLabel(MenuState s)=>s.Who switch{Who.OnlineMan=>"Online man",Who.OnlineWoman=>"Online woman",
+        Who.OlderJack=>"Jack (~14)",Who.Other=>"another character",_=>s.Who.ToString()}
         +(s.Who==Who.John&&s.OwnJohn?" (story)":"");
     void DrawGui(){
         var s=guiState; bool kb=PAD.IS_USING_KEYBOARD_AND_MOUSE(0);
@@ -827,14 +862,17 @@ public sealed class JohnLook : Script {
 
             const int columns=6;
             const float tileRowHeight=38f;
-            int tileRows=(GuiModel.Tiles.Length+columns-1)/columns;
+            int tileCount=MenuTabs.Characters.Count(c=>MenuTabs.ShowCharacter(c.who,s.OlderJackAvailable));
+            int tileRows=(tileCount+columns-1)/columns;
             float tileBandHeight=tileRows*tileRowHeight+12f;
             CoopUi.Box(GX,y,GW,tileBandHeight,GBg);
             int cur=GuiModel.Tile(s.Who);
             float tile=(GW-24f-(columns-1)*6f)/columns;
-            for(int i=0;i<GuiModel.Tiles.Length;i++){
-                float tx=GX+12f+(i%columns)*(tile+6f);
-                float ty=y+6f+(i/columns)*tileRowHeight;
+            for(int i=0,k=0;i<GuiModel.Tiles.Length;i++){
+                if(!MenuTabs.ShowCharacter(MenuTabs.Characters[i].who,s.OlderJackAvailable))continue;
+                float tx=GX+12f+(k%columns)*(tile+6f);
+                float ty=y+6f+(k/columns)*tileRowHeight;
+                k++;
                 string n=GuiModel.Tiles[i];
                 CoopUi.Box(tx,ty,tile,32f,i==cur?GTileOn:GTile);
                 if(i==cur) CoopUi.Box(tx,ty+29f,tile,3f,GWhite);
@@ -1608,6 +1646,70 @@ public sealed class JohnLook : Script {
         Log($"Charles: configured player whistle on ped {ped}");
     }
     static readonly uint CharlesWhistleVoice=Profile.Joaat("VOFX_PLAYER_MALE01");
+    const float OlderJackScale=0.96f;
+    long jackScaleAt;
+    int jackScaledPlayer;
+    bool jackRemoteRegistryMissing,jackRemoteScaled;
+    static bool JackScaleCandidate(uint model,bool alive,bool ready)=>model==Profile.OlderJack&&alive&&ready;
+    static bool ScaleJack(int ped){
+        if(ped==0||!ENTITY.DOES_ENTITY_EXIST(ped))return false;
+        uint model=ENTITY.GET_ENTITY_MODEL(ped);
+        if(model!=Profile.OlderJack||!JackScaleCandidate(model,!ENTITY.IS_ENTITY_DEAD(ped),PED.IS_PED_READY_TO_RENDER(ped)))return false;
+        PED._SET_PED_SCALE(ped,OlderJackScale);
+        return true;
+    }
+    void JackScaleTick(object sender,EventArgs e){
+        long now=Environment.TickCount64;
+        if(now<jackScaleAt||!CheckCoopContract(now))return;
+        jackScaleAt=now+1000;
+        try {
+            if(!STREAMING.HAS_MODEL_LOADED(Profile.OlderJack)){
+                jackScaledPlayer=0;
+                jackRemoteScaled=false;
+                return;
+            }
+            if(HUD.IS_PAUSE_MENU_ACTIVE()||CAM.IS_SCREEN_FADED_OUT()||
+               Status<bool>("MissionProbe","InMissionScene"))return;
+            int player=PLAYER.PLAYER_PED_ID();
+            int scaledPlayer=ScaleJack(player)?player:0;
+            if(scaledPlayer!=0&&scaledPlayer!=jackScaledPlayer)Log("Jack (~14): local player scale 0.96");
+            jackScaledPlayer=scaledPlayer;
+            // Both clients use the same fixed scale. Limit the remote pass to peds Co-op created.
+            if(CoopContract.Current.Find<FieldInfo>("Peds","Ours",false)?.GetValue(null) is HashSet<int> coopPeds){
+                bool scaled=false;
+                foreach(int ped in coopPeds)
+                    if(ped!=player)scaled|=ScaleJack(ped);
+                if(scaled&&!jackRemoteScaled)Log("Jack (~14): Co-op stand-in scale 0.96");
+                jackRemoteScaled=scaled;
+            }else if(!jackRemoteRegistryMissing){
+                jackRemoteRegistryMissing=true;
+                Log("Jack (~14): this Co-op build does not expose its peds for partner scaling");
+            }
+        }catch(Exception ex) when(Recoverable(ex)){
+            jackScaleAt=now+5000;
+            Log("Jack (~14) scale: "+ex.GetBaseException().Message);
+        }
+    }
+    static int PickJackPreset(int preferred,int count,ISet<int> empty){
+        if(preferred>=0&&preferred<count&&!empty.Contains(preferred))return preferred;
+        return MenuTabs.UsablePresets(count,empty).FirstOrDefault(-1);
+    }
+    bool ApplySavedJackPreset(long now,uint model,int preset){
+        if(jackPresetUntil==0)return false;
+        if(now>=jackPresetUntil||WantedModel()!=Profile.OlderJack){
+            jackPresetUntil=0;
+            return false;
+        }
+        if(model!=Profile.OlderJack)return false;
+        int count=Status<int>("SelfLook","OutfitCount");
+        if(count<=0)return false;
+        jackPresetUntil=0;
+        if(preset!=0)return false;   // Co-op already has an explicit non-default choice.
+        int choice=PickJackPreset(savedJackPreset,count,EmptyPresetsFor(model));
+        if(choice<0||choice==preset)return false;
+        ChoosePreset(model,choice);
+        return true;
+    }
     void AutoTick(object sender,EventArgs e){
         long now=Environment.TickCount64;
         if(now<scanAfter||!CheckCoopContract(now))return;
@@ -1657,6 +1759,7 @@ public sealed class JohnLook : Script {
             int count=PED._GET_NUM_COMPONENTS_IN_PED(ped);
             if(recoveringSadie&&restoreLook==null&&(!ready||count<5)&&RecoverSadie(now,ped,preset,ready,false,LastLook(key)))return;
             if(!ready)return;
+            if(jackPresetUntil!=0&&ApplySavedJackPreset(now,model,preset))return;
             if(NeedsCharlesWhistle(model,managed,ped,whistlePed))ConfigureCharlesWhistle(ped);
 
             uint nativeOutfit=PED._GET_PED_META_OUTFIT_HASH(ped);

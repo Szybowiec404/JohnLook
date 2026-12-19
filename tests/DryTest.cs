@@ -25,6 +25,11 @@ static class DryTest {
         var john=State("John",s=>{ ((bool[])stT.GetField("JohnSlots").GetValue(s))[1]=true; F(s,"Slot",2); });
         var c0=Rows(0,john);
         Check(c0.Count==11&&c0[1].l=="Play as John (now)"&&c0[0].id=="play:PLAYER_ZERO"&&c0[4].id=="play:mp_male","Character: eleven choices, John marked now");
+        var olderJack=State("OlderJack",s=>{F(s,"OlderJackAvailable",true);F(s,"Presets",3);F(s,"EmptyPresets",new HashSet<int>{1});});
+        Check(c0.All(r=>r.id!="play:player_jack")&&c0.Any(r=>r.id=="play:CS_jackmarston_teen")&&
+            Rows(0,olderJack).Contains(("Play as Jack (~14) (now)","play:player_jack"))&&
+            Rows(1,olderJack).Select(r=>r.id).SequenceEqual(new[]{"preset:0","preset:2"}),
+            "older Jack is offered only with his addon, while vanilla Jack stays a separate choice");
         var mappings=new[]{
             ("Hosea","CS_hoseamatthews",0x490733E8u),("Javier","CS_javierescuella",0x6DE3800Cu),
             ("Dutch","CS_dutch",0x73E82274u),("Abigail","CS_abigailroberts",0xEED46B48u),("Jack","CS_jackmarston_teen",0xDA5990BCu)
@@ -192,6 +197,23 @@ static class DryTest {
         var binding=contractType.GetMethod("Find").MakeGenericMethod(typeof(PropertyInfo))
             .Invoke(contract,new object[]{"SelfLook","ForeignTakenOver",false});
         Console.WriteLine("INFO Co-op foreign-clothes handoff "+(binding!=null?"available":"unavailable"));
+        var coopPedRegistry=contractType.GetMethod("Find").MakeGenericMethod(typeof(FieldInfo))
+            .Invoke(contract,new object[]{"Peds","Ours",false}) as FieldInfo;
+        var coopPeds=coopPedRegistry?.GetValue(null) as HashSet<int>;
+        Console.WriteLine("INFO Co-op Jack stand-in scaling "+(coopPeds!=null?"available":"unavailable"));
+        uint olderJack=(uint)prof.GetField("OlderJack").GetValue(null);
+        uint vanillaJack=(uint)prof.GetMethod("Joaat",S).Invoke(null,new object[]{"cs_jackmarston_teen"});
+        bool ScaleJack(uint m,bool a,bool ready)=>(bool)jl.GetMethod("JackScaleCandidate",S).Invoke(null,new object[]{m,a,ready});
+        Check((float)jl.GetField("OlderJackScale",S).GetRawConstantValue()==0.96f&&
+            ScaleJack(olderJack,true,true)&&!ScaleJack(vanillaJack,true,true)&&
+            !ScaleJack(olderJack,false,true)&&!ScaleJack(olderJack,true,false),
+            "fixed 0.96 scale applies to a ready addon Jack only");
+        int ParseJack(string value)=>(int)jl.GetMethod("ParseJackPreset",S).Invoke(null,new object[]{value});
+        int PickJack(int wanted,int count,params int[] empty)=>(int)jl.GetMethod("PickJackPreset",S)
+            .Invoke(null,new object[]{wanted,count,new HashSet<int>(empty)});
+        Check(ParseJack("4")==3&&ParseJack("0")==0&&ParseJack("garbage")==0&&
+            PickJack(3,5,0)==3&&PickJack(3,3,0)==1&&PickJack(0,2,0,1)==-1,
+            "Jack remembers a valid native outfit and handles removed and empty presets");
         var incompatible=Activator.CreateInstance(contractType,new object[]{typeof(string).Assembly});
         var incompatibleMembers=(List<string>)contractType.GetField("Missing").GetValue(incompatible);
         Check(incompatibleMembers.Contains("SelfLook.Want")&&incompatibleMembers.Contains("SettingsTab.SaveAppear")&&
