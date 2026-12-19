@@ -24,7 +24,21 @@ static class DryTest {
         Check(Step(0,-1)==3&&Step(3,1)==0&&Step(1,1)==2,"LB/RB wrap around the four tabs");
         var john=State("John",s=>{ ((bool[])stT.GetField("JohnSlots").GetValue(s))[1]=true; F(s,"Slot",2); });
         var c0=Rows(0,john);
-        Check(c0.Count==6&&c0[1].l=="Play as John (now)"&&c0[0].id=="play:PLAYER_ZERO"&&c0[4].id=="play:mp_male","Character: six characters, John marked now");
+        Check(c0.Count==11&&c0[1].l=="Play as John (now)"&&c0[0].id=="play:PLAYER_ZERO"&&c0[4].id=="play:mp_male","Character: eleven choices, John marked now");
+        var mappings=new[]{
+            ("Hosea","CS_hoseamatthews",0x490733E8u),("Javier","CS_javierescuella",0x6DE3800Cu),
+            ("Dutch","CS_dutch",0x73E82274u),("Abigail","CS_abigailroberts",0xEED46B48u),("Jack","CS_jackmarston_teen",0xDA5990BCu)
+        };
+        var profile=asm.GetType("Piec.Profile");
+        foreach(var (label,model,hash) in mappings){
+            var state=State(label,s=>{F(s,"Presets",3);F(s,"EmptyPresets",new HashSet<int>{1});});
+            Check((uint)profile.GetMethod("Joaat").Invoke(null,new object[]{model})==hash&&
+                tabs.GetMethod("CharacterOf").Invoke(null,new object[]{hash}).ToString()==label&&
+                (bool)profile.GetMethod("ManagedModel").Invoke(null,new object[]{hash})&&
+                Rows(0,state).Contains(($"Play as {label} (now)","play:"+model))&&
+                Rows(1,state).Select(r=>r.id).SequenceEqual(new[]{"preset:0","preset:2"}),
+                $"Character + Outfits: {label} uses the right model and native preset list");
+        }
         var o=Rows(1,john);
         Check(o[0]==("Wear outfit 1","wear:1")&&o[1]==("Outfit 2 (selected) is empty","slot:2")&&o.Any(r=>r.id=="face")&&o.Count==8,"Outfits as John: 5 slots, save, undo, face");
         Check(Rows(2,john).Count==5&&Rows(2,john)[0].id=="styleslot:1","Hair as John: 3 styles, save, default");

@@ -1,5 +1,8 @@
 # JohnLook changelog
 
+## 1.6.1 Preview
+- Play as Hosea, Javier, Dutch, Abigail, or epilogue Jack in either menu. Outfits shows the selected character's native presets, using the game's count and skipping outfits found empty.
+
 ## 1.6.0 Preview
 - Track the full selected appearance across ped changes, camp setup and teardown, native outfit changes and mounting. Restore John's hair, beard, torso and legs together. Verify the applied pieces after streaming and retry in the saddle when needed.
 - Remember the verified outfit for each model and Co-op preset in local JohnLook data. An outfit selected through the horse wheel, wardrobe or JohnLook's slots can be restored after restarting.

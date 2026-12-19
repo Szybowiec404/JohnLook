@@ -32,7 +32,7 @@ internal static class Profile {
         foreach(var t in a.Tags) if(t.Drawable!=0) parts++;
         if(parts<5) throw new InvalidDataException("Incomplete components");
     }
-    public static bool ManagedModel(uint model)=>model==John||model==Arthur||CompanionName(model)!=null||CompanionFor(model)!=0;
+    public static bool ManagedModel(uint model)=>MenuTabs.CharacterOf(model)!=Who.Other;
     public static byte[] Encode(Appearance a) {
         Check(a);
         using var stream=new MemoryStream();
@@ -108,7 +108,7 @@ internal static class Profile {
 }
 // ---- 1.5.13 menu tabs: what each tab lists for the character worn now. Pure (DryTest): rows are (label, id) and the
 // script maps an id to its action. One list; switching a tab replaces it in place (no frame without a menu).
-internal enum Who { Arthur, John, Charles, Sadie, OnlineMan, OnlineWoman, Other }
+internal enum Who { Arthur, John, Charles, Sadie, OnlineMan, OnlineWoman, Hosea, Javier, Dutch, Abigail, Jack, Other }
 internal sealed class MenuState {
     public Who Who=Who.Arthur;
     public bool OwnJohn;                       // John is the story character (epilogue): his own look, no Appear as
@@ -126,7 +126,12 @@ internal static class MenuTabs {
     public static readonly string[] Names={"Character","Outfits","Hair","Settings"};
     public static readonly (Who who,string label,string model)[] Characters={
         (Who.Arthur,"Arthur","PLAYER_ZERO"),(Who.John,"John","PLAYER_THREE"),(Who.Charles,"Charles","CS_charlessmith"),
-        (Who.Sadie,"Sadie","CS_mrsadler"),(Who.OnlineMan,"Online man","mp_male"),(Who.OnlineWoman,"Online woman","mp_female")};
+        (Who.Sadie,"Sadie","CS_mrsadler"),(Who.OnlineMan,"Online man","mp_male"),(Who.OnlineWoman,"Online woman","mp_female"),
+        (Who.Hosea,"Hosea","CS_hoseamatthews"),(Who.Javier,"Javier","CS_javierescuella"),(Who.Dutch,"Dutch","CS_dutch"),
+        (Who.Abigail,"Abigail","CS_abigailroberts"),(Who.Jack,"Jack","CS_jackmarston_teen")};
+    static readonly Dictionary<uint,Who> CharacterModels=Characters.ToDictionary(c=>Profile.Joaat(c.model),c=>c.who);
+    public static Who CharacterOf(uint model)=>CharacterModels.TryGetValue(model,out var who)?who:Who.Other;
+    public static bool StoryPresetCharacter(Who who)=>who is Who.Hosea or Who.Javier or Who.Dutch or Who.Abigail or Who.Jack;
     public static readonly string[] PadMenus={"DpadDown","RBDown","Select","L3R3","No"};
     // Co-op's preset outfits worth listing: those not known to be empty (1812: John's 25-32 have no clothes).
     public static List<int> UsablePresets(int count,ISet<int> empty){ var l=new List<int>(); for(int i=0;i<count;i++) if(empty==null||!empty.Contains(i)) l.Add(i); return l; }
@@ -214,7 +219,9 @@ internal static class MenuTabs {
 internal enum GuiCmd { Up, Down, TabLeft, TabRight }
 internal static class GuiModel {
     public const int Visible=9;                // rows on screen; the list scrolls past that
-    public static readonly string[] Tiles={"Arthur","John","Charles","Sadie","Man","Woman"};   // MenuTabs.Characters order
+    public static readonly string[] Tiles=MenuTabs.Characters.Select(c=>c.who switch {
+        Who.OnlineMan=>"Man", Who.OnlineWoman=>"Woman", _=>c.label
+    }).ToArray();
     public static bool ParseGraphic(string v)=>(v??"").Split(new[]{";","#","//"},StringSplitOptions.None)[0].Trim().Equals("Graphic",StringComparison.OrdinalIgnoreCase);
     public static int Tile(Who w)=>Array.FindIndex(MenuTabs.Characters,c=>c.who==w);
     // One step of the panel: Up/Down wrap in the tab, LB/RB change the tab and go to its first row.
@@ -391,7 +398,7 @@ public sealed class JohnLook : Script {
         Tick+=PadTick;   // checks padMenu: the Settings tab can turn it on
         Tick+=TabTick;
         Tick+=GuiTick;   // 1.5.14 graphic panel: draws and reads the pad only while it is open
-        Log($"JohnLook 1.6.0 preview / gui={(gui?"Graphic":"List")} / menu={menuKey} alt={altMenuKey} pad={(padMenu?padName:"off")} / Ctrl+PageDown or Ctrl+PageUp / Ctrl+F8 capture, Shift+F8 apply, Ctrl+Shift+F8 undo");
+        Log($"JohnLook 1.6.1 preview / gui={(gui?"Graphic":"List")} / menu={menuKey} alt={altMenuKey} pad={(padMenu?padName:"off")} / Ctrl+PageDown or Ctrl+PageUp / Ctrl+F8 capture, Shift+F8 apply, Ctrl+Shift+F8 undo");
         CheckCoopContract(Environment.TickCount64);
         try { Profile.TrimLegacyBackups(Root); }
         catch(Exception ex) when(Recoverable(ex)){ Log("Backup cleanup: "+ex.GetBaseException().Message); }
@@ -538,8 +545,7 @@ public sealed class JohnLook : Script {
         int p=PLAYER.PLAYER_PED_ID();
         uint m=p!=0&&ENTITY.DOES_ENTITY_EXIST(p)?ENTITY.GET_ENTITY_MODEL(p):0;
         bool swapped=Status<bool>("SelfLook","Swapped");
-        s.Who=m==Profile.John?Who.John:m==Profile.Charles?Who.Charles:m==Profile.Sadie?Who.Sadie:m==Profile.MpMale?Who.OnlineMan
-             :m==Profile.MpFemale?Who.OnlineWoman:m==Profile.Arthur?Who.Arthur:Who.Other;
+        s.Who=MenuTabs.CharacterOf(m);
         s.OwnJohn=!swapped&&m==Profile.John;
         for(int i=1;i<=5;i++)s.JohnSlots[i]=File.Exists(Path.Combine(Root,i==1?"John.look":$"John-{i}.look"));
         for(int i=1;i<=3;i++)s.Styles[i]=File.Exists(StyleSlotPath(i));
@@ -549,7 +555,10 @@ public sealed class JohnLook : Script {
             s.CompanionActive=File.Exists(ActivePath(m));
         }
         s.EmptyPresets=EmptyPresetsFor(m);
-        if(s.Who==Who.Other||((s.Who==Who.Arthur||s.Who==Who.John)&&swapped)) try{ s.Presets=Status<int>("SelfLook","OutfitCount"); }catch(Exception ex) when(Recoverable(ex)){ Log("Outfit count: "+ex.GetBaseException().Message); }
+        if(swapped&&(s.Who is Who.Arthur or Who.John or Who.Other||MenuTabs.StoryPresetCharacter(s.Who))){
+            try{ s.Presets=Status<int>("SelfLook","OutfitCount"); }
+            catch(Exception ex) when(Recoverable(ex)){ Log("Outfit count: "+ex.GetBaseException().Message); }
+        }
         return s;
     }
     // null = a label only (the list stays as it is)
@@ -568,7 +577,7 @@ public sealed class JohnLook : Script {
             case "capture": return ()=>pendingMenuAction=()=>CaptureCompanionFace(worn);
             case "cwear": return ()=>pendingMenuAction=()=>CompanionOutfit(worn,n,false);
             case "csave": return ()=>pendingMenuAction=()=>CompanionOutfit(worn,n,true);
-            case "preset": return ()=>pendingMenuAction=()=>{CoopSave("Coop","AppearOutfit",n.ToString());presetCheck=(worn,n,Environment.TickCount64+2000);};
+            case "preset": return ()=>pendingMenuAction=()=>ChoosePreset(worn,n);
             case "style": return ()=>pendingMenuAction=()=>UseStyle(n);
             case "styleslot": return ()=>styleSlot=n;
             case "stylesave": return ()=>pendingMenuAction=()=>SaveStyle(styleSlot);
@@ -586,7 +595,11 @@ public sealed class JohnLook : Script {
     void PlayAs(string model){
         try{
             uint story=Status<uint>("SelfLook","RealStoryModel");
-            string value=Profile.Joaat(model)==story?"":model;
+            uint hash=Profile.Joaat(model);
+            if(MenuTabs.StoryPresetCharacter(MenuTabs.CharacterOf(hash))&&
+               (!STREAMING.IS_MODEL_IN_CDIMAGE(hash)||!STREAMING.IS_MODEL_VALID(hash)))
+                throw new InvalidOperationException($"Model {model} is unavailable in this game");
+            string value=hash==story?"":model;
             CoopSave(null,null,value);
             Log($"Play as {model} (AppearAs={(value==""?"own":value)})");
         }catch(Exception ex) when(Recoverable(ex)){ Say("Appear as unavailable: "+ex.GetBaseException().Message); }
@@ -632,6 +645,16 @@ public sealed class JohnLook : Script {
     }
     // Clothes = pieces that are neither face (Face(): head, hair, beard, eyes, teeth...) nor body skin.
     static int ClothingPieces(uint[] cats)=>cats.Count(c=>c!=0&&!CompanionPart(c,true));
+    void ChoosePreset(uint model,int preset){
+        try {
+            int ped=PLAYER.PLAYER_PED_ID();
+            if(ped==0||!ENTITY.DOES_ENTITY_EXIST(ped)||ENTITY.GET_ENTITY_MODEL(ped)!=model||
+               !Status<bool>("SelfLook","Swapped")||preset<0||preset>=Status<int>("SelfLook","OutfitCount"))
+                throw new InvalidOperationException("The selected character or outfit is no longer available");
+            CoopSave("Coop","AppearOutfit",preset.ToString());
+            presetCheck=(model,preset,Environment.TickCount64+2000);
+        }catch(Exception ex) when(Recoverable(ex)){ Say("Outfit unavailable: "+ex.GetBaseException().Message); }
+    }
     void PresetCheckTick(object sender,EventArgs e){
         var pc=presetCheck;
         if(pc.at==0||Environment.TickCount64<pc.at) return;
@@ -797,16 +820,22 @@ public sealed class JohnLook : Script {
             }
             y+=34f;
 
-            CoopUi.Box(GX,y,GW,52f,GBg);
+            const int columns=6;
+            const float tileRowHeight=38f;
+            int tileRows=(GuiModel.Tiles.Length+columns-1)/columns;
+            float tileBandHeight=tileRows*tileRowHeight+12f;
+            CoopUi.Box(GX,y,GW,tileBandHeight,GBg);
             int cur=GuiModel.Tile(s.Who);
-            float tile=(GW-24f-5*6f)/GuiModel.Tiles.Length;
+            float tile=(GW-24f-(columns-1)*6f)/columns;
             for(int i=0;i<GuiModel.Tiles.Length;i++){
-                float tx=GX+12f+i*(tile+6f); string n=GuiModel.Tiles[i];
-                CoopUi.Box(tx,y+9f,tile,34f,i==cur?GTileOn:GTile);
-                if(i==cur) CoopUi.Box(tx,y+40f,tile,3f,GWhite);
-                CoopUi.Text(n,tx+Math.Max(3f,(tile-n.Length*7.6f)/2f),y+16f,0.30f,i==cur?GWhite:GInk);
+                float tx=GX+12f+(i%columns)*(tile+6f);
+                float ty=y+6f+(i/columns)*tileRowHeight;
+                string n=GuiModel.Tiles[i];
+                CoopUi.Box(tx,ty,tile,32f,i==cur?GTileOn:GTile);
+                if(i==cur) CoopUi.Box(tx,ty+29f,tile,3f,GWhite);
+                CoopUi.Text(n,tx+Math.Max(3f,(tile-n.Length*7.6f)/2f),ty+7f,0.30f,i==cur?GWhite:GInk);
             }
-            y+=52f;
+            y+=tileBandHeight;
 
             int count=guiRows.Count, first=GuiModel.First(guiSel,count), shown=Math.Min(GuiModel.Visible,count);
             float listH=shown*GRowH+10f;
