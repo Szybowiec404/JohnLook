@@ -666,7 +666,7 @@ public sealed class JohnLook : Script {
         presetCheck=default;
         try{
             int ped=PLAYER.PLAYER_PED_ID();
-            if(ENTITY.GET_ENTITY_MODEL(ped)!=pc.model) return;
+            if(!CanRepair(ped)||ENTITY.GET_ENTITY_MODEL(ped)!=pc.model||CoopOutfit()!=pc.preset)return;
             var (a,cats)=CaptureCats(ped);
             int clothes=ClothingPieces(cats);
             Log($"Preset {pc.preset+1} on {pc.model:X8}: {a.Tags.Count} pieces, {clothes} clothing");
@@ -1410,9 +1410,9 @@ public sealed class JohnLook : Script {
     uint observedModel,observedNativeOutfit;
     uint rejectedLook;
     bool inCamp,mounted,inWardrobe,resetOutfit,repairOutfit,wheelHeld;
-    long restoreUntil,nativeOutfitUntil,captureAfter;
+    long restoreUntil,nativeOutfitUntil,nativeHashSelectionUntil,captureAfter;
     uint wardrobeModel;
-    int wardrobeRetries,wardrobeSamplePed,wardrobeSampleCount,sadieRepairs,whistlePed;
+    int wardrobeRetries,wardrobeEntryPed,wardrobeSamplePed,wardrobeSampleCount,sadieRepairs,whistlePed;
     uint wardrobeSampleHash;
     long wardrobeUntil,wardrobeRetryAt,wardrobeSampleAt,sadieRepairAt;
     bool sadieFallback;
@@ -1503,10 +1503,13 @@ public sealed class JohnLook : Script {
         wheelHeld=held;
     }
     static bool DropPendingRestore(bool newPedOrPreset,bool wardrobeChanged)=>newPedOrPreset||wardrobeChanged;
+    static bool ConfirmNativeSelection(bool window,bool eligible,bool hasClothes,bool hasReferenceCategories,bool sameClothes,bool changedHash)=>
+        window&&eligible&&hasClothes&&(hasReferenceCategories?!sameClothes:changedHash);
     void TrackWardrobe(long now,int ped,uint model,bool open){
         if(open&&!inWardrobe){
             uint wanted=WantedModel();
             wardrobeModel=Profile.ManagedModel(wanted)?wanted:0;
+            wardrobeEntryPed=observedModel==wanted?observedPed:0;
             wardrobeRetries=0;
             wardrobeRetryAt=now+800;
             wardrobeBaseline=wardrobeModel==Profile.John?CoopStoryLook():null;
@@ -1560,7 +1563,7 @@ public sealed class JohnLook : Script {
         return SadieRepair.NativeOutfit;
     }
     bool RecoverSadie(long now,int ped,int preset,bool ready,bool dressed,WornLook known){
-        if(now<sadieRepairAt||!STREAMING.HAS_MODEL_LOADED(Profile.Sadie))return false;
+        if(!STREAMING.HAS_MODEL_LOADED(Profile.Sadie))return false;
         bool hidden=!ENTITY.IS_ENTITY_VISIBLE(ped)||ENTITY.GET_ENTITY_ALPHA(ped)==0;
         var action=SadieRecovery(ready,dressed,hidden,known!=null,preset,PED.GET_NUM_META_PED_OUTFITS(ped),sadieRepairs);
         if(action==SadieRepair.None)return false;
@@ -1570,6 +1573,7 @@ public sealed class JohnLook : Script {
             Log("Wardrobe: restored Sadie's visibility after her outfit became ready");
             return false;
         }
+        if(now<sadieRepairAt)return false;
         sadieRepairs++;
         sadieRepairAt=now+950;
         scanAfter=sadieRepairAt;
@@ -1628,12 +1632,13 @@ public sealed class JohnLook : Script {
             bool newPedOrPreset=ped!=observedPed||model!=observedModel||preset!=observedPreset;
             bool wardrobeChanged=wardrobe!=inWardrobe;
             if(newPedOrPreset||camp!=inCamp||onHorse!=mounted||wardrobeChanged){
-                resetOutfit|=ped!=observedPed||model!=observedModel||camp!=inCamp;
+                resetOutfit|=ped!=observedPed||model!=observedModel||camp!=inCamp||(inWardrobe&&!wardrobe);
                 if(ped!=observedPed||model!=observedModel||camp!=inCamp||(inWardrobe&&!wardrobe))whistlePed=0;
                 repairOutfit=true;
                 captureAfter=0;
                 if(DropPendingRestore(newPedOrPreset,wardrobeChanged)){
                     sampleLook=restoreLook=null;
+                    nativeHashSelectionUntil=0;
                     if(newPedOrPreset)observedNativeOutfit=0;
                     if(selectedLook.HasValue&&selectedLook.Value!=(model,preset))selectedLook=null;
                 }else if(restoreLook!=null)restoreUntil=Math.Max(restoreUntil,now+3200);
@@ -1655,8 +1660,11 @@ public sealed class JohnLook : Script {
             if(NeedsCharlesWhistle(model,managed,ped,whistlePed))ConfigureCharlesWhistle(ped);
 
             uint nativeOutfit=PED._GET_PED_META_OUTFIT_HASH(ped);
-            if(nativeOutfit!=0&&observedNativeOutfit!=0&&nativeOutfit!=observedNativeOutfit&&restoreLook==null&&!resetOutfit)
+            if(nativeOutfit!=0&&observedNativeOutfit!=0&&nativeOutfit!=observedNativeOutfit&&restoreLook==null&&
+               (!resetOutfit||now<nativeOutfitUntil)){
                 nativeOutfitUntil=now+NativeOutfitWindow;
+                nativeHashSelectionUntil=nativeOutfitUntil;
+            }
             bool piecesChanged=nativeOutfit!=observedNativeOutfit||count!=observedComponents;
             observedNativeOutfit=nativeOutfit; observedComponents=count;
             if(!piecesChanged&&now<captureAfter&&now>=nativeOutfitUntil&&restoreLook==null&&!repairOutfit&&selectedLook!=key)return;
@@ -1672,9 +1680,12 @@ public sealed class JohnLook : Script {
                     return;
                 }
             }
-            bool outfitWindow=now<nativeOutfitUntil&&known?.Categories!=null;
-            bool nativeSelection=outfitWindow&&(wardrobeModel==0||(model==Profile.John&&!resetOutfit))&&ClothingPieces(cats)>0&&
-                !SameAppearance(Clothing(current,cats),Clothing(known.Outfit,known.Categories));
+            bool outfitWindow=now<nativeOutfitUntil;
+            bool sameClothes=known?.Categories!=null&&
+                SameAppearance(Clothing(current,cats),Clothing(known.Outfit,known.Categories));
+            bool sameJohnInWardrobe=model==Profile.John&&ped==wardrobeEntryPed&&wardrobePreview==null;
+            bool nativeSelection=ConfirmNativeSelection(outfitWindow,wardrobeModel==0||sameJohnInWardrobe,
+                ClothingPieces(cats)>0,known?.Categories!=null,sameClothes,now<nativeHashSelectionUntil);
             if(nativeSelection&&restoreLook is Appearance pending&&
                (sampleLook is WornLook before && !SameAppearance(Clothing(before.Outfit,before.Categories),Clothing(current,cats)))&&
                !SameAppearance(current,pending)) restoreLook=null;
@@ -1725,8 +1736,6 @@ public sealed class JohnLook : Script {
                 if(nativeSelection)selectedLook=key;
                 return;
             }
-            bool sameClothes=known?.Categories!=null&&
-                SameAppearance(Clothing(current,cats),Clothing(known.Outfit,known.Categories));
             Appearance target=current;
             if(wardrobeClothes!=null){
                 var body=known?.Categories!=null?known:sample;
@@ -1748,7 +1757,7 @@ public sealed class JohnLook : Script {
             }else if(known!=null&&(foreignHead||(sameClothes&&(repairOutfit||outfitWindow))))target=known.Outfit;
             else if(foreignHead)return;
 
-            if(nativeSelection){ selectedLook=key; nativeOutfitUntil=0; }
+            if(nativeSelection){ selectedLook=key; nativeOutfitUntil=nativeHashSelectionUntil=0; }
             bool reapply=(repairOutfit&&known!=null)||nativeSelection;
             resetOutfit=repairOutfit=false;
             if(!reapply&&SameAppearance(current,target)){

@@ -266,6 +266,13 @@ static class DryTest {
             .Invoke(null,new object[]{identity,wardrobe});
         Check(!DropRestore(false,false)&&DropRestore(true,false)&&DropRestore(false,true),
             "mount and camp keep the pending look for the same ped and preset; a new identity or wardrobe invalidates it");
+        bool NativeSelect(bool window,bool eligible,bool clothes,bool reference,bool sameClothes,bool hashChanged)=>
+            (bool)jl.GetMethod("ConfirmNativeSelection",S).Invoke(null,new object[]{window,eligible,clothes,reference,sameClothes,hashChanged});
+        Check(NativeSelect(true,true,true,false,false,true)&&!NativeSelect(true,true,true,false,false,false),
+            "a changed native outfit hash confirms a selection after a missing or uncategorised saved outfit");
+        Check(NativeSelect(true,true,true,true,false,false)&&!NativeSelect(true,true,true,true,true,true)&&
+            !NativeSelect(true,false,true,true,false,true)&&!NativeSelect(false,true,true,true,false,true),
+            "a confirmed clothing delta is limited to the native outfit window and the eligible current character");
         string RecoverSadie(bool ready,bool dressed,bool hidden,bool saved,int preset,int presets,int tries)=>
             jl.GetMethod("SadieRecovery",S).Invoke(null,new object[]{ready,dressed,hidden,saved,preset,presets,tries}).ToString();
         Check(RecoverSadie(false,false,true,true,4,8,0)=="SavedOutfit"&&
