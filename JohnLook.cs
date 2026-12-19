@@ -318,6 +318,7 @@ internal sealed class CoopContract {
         Field("SelfLook","_outfit",typeof(int));
         Field("SelfLook","_ownLook",typeof(Appearance));
         Method("SelfLook","Want",typeof(void),true,typeof(uint));
+        Method("SelfLook","Redress",typeof(void),true);
         Method("Looks","Capture",typeof(Appearance),true,typeof(int));
         Method("Looks","Apply",typeof(void),true,typeof(int),typeof(Appearance));
         Method("SettingsTab","SaveAppear",typeof(void),true,typeof(string),typeof(bool));
@@ -1411,18 +1412,19 @@ public sealed class JohnLook : Script {
     bool inCamp,mounted,inWardrobe,resetOutfit,repairOutfit,wheelHeld;
     long restoreUntil,nativeOutfitUntil,captureAfter;
     uint wardrobeModel;
-    int wardrobeRetries,wardrobeSamplePed,wardrobeSampleCount;
+    int wardrobeRetries,wardrobeSamplePed,wardrobeSampleCount,sadieRepairs,whistlePed;
     uint wardrobeSampleHash;
-    long wardrobeUntil,wardrobeRetryAt,wardrobeSampleAt;
+    long wardrobeUntil,wardrobeRetryAt,wardrobeSampleAt,sadieRepairAt;
+    bool sadieFallback;
     object wardrobeBaseline,wardrobePreview;
     long scanAfter;
     string hybridBackup;
-    static bool CanRepair(int p)=>p!=0 && ENTITY.DOES_ENTITY_EXIST(p) && !ENTITY.IS_ENTITY_DEAD(p) &&
+    static bool CanRepair(int p,bool requireRender=true)=>p!=0 && ENTITY.DOES_ENTITY_EXIST(p) && !ENTITY.IS_ENTITY_DEAD(p) &&
         PLAYER.IS_PLAYER_CONTROL_ON(PLAYER.PLAYER_ID()) && !HUD.IS_PAUSE_MENU_ACTIVE() &&
         CAM.IS_GAMEPLAY_CAM_RENDERING() && !CAM.IS_SCREEN_FADED_OUT() && !CAM.IS_SCREEN_FADING_OUT() &&
         RepairState(PED.IS_PED_ON_MOUNT(p),PED.IS_PED_IN_ANY_VEHICLE(p,false),PED.IS_PED_SWIMMING(p),PED.IS_PED_RAGDOLL(p),repairOnHorse) &&
         !Status<bool>("MissionProbe","InMissionScene") &&
-        (!Status<bool>("Activities","Busy")||Status<bool>("MissionProbe","StoryMission")) && PED.IS_PED_READY_TO_RENDER(p);
+        (!Status<bool>("Activities","Busy")||Status<bool>("MissionProbe","StoryMission")) && (!requireRender||PED.IS_PED_READY_TO_RENDER(p));
     static int SafePed(){
         int p=PLAYER.PLAYER_PED_ID();
         return CanRepair(p)&&ENTITY.GET_ENTITY_MODEL(p)==Profile.John&&Status<bool>("SelfLook","Swapped")?p:0;
@@ -1504,7 +1506,7 @@ public sealed class JohnLook : Script {
     void TrackWardrobe(long now,int ped,uint model,bool open){
         if(open&&!inWardrobe){
             uint wanted=WantedModel();
-            wardrobeModel=Profile.ManagedModel(wanted)&&wanted==observedModel&&observedPreset>=0?wanted:0;
+            wardrobeModel=Profile.ManagedModel(wanted)?wanted:0;
             wardrobeRetries=0;
             wardrobeRetryAt=now+800;
             wardrobeBaseline=wardrobeModel==Profile.John?CoopStoryLook():null;
@@ -1513,8 +1515,11 @@ public sealed class JohnLook : Script {
         }else if(!open&&inWardrobe){
             wardrobeRetries=0;
             wardrobeRetryAt=now+500;
-            wardrobeUntil=now+6000;
+            wardrobeUntil=now+10000;
             wardrobeSampleAt=0;
+            sadieRepairs=0;
+            sadieRepairAt=wardrobeRetryAt;
+            sadieFallback=false;
         }
         if(wardrobeModel==0)return;
         if((!open&&now>=wardrobeUntil)||WantedModel()!=wardrobeModel){
@@ -1546,6 +1551,59 @@ public sealed class JohnLook : Script {
         wardrobeRetryAt=now+1500;
         Log($"Wardrobe requested selected model {wardrobeModel:X8} after exit");
     }
+    enum SadieRepair { None, SavedOutfit, NativeOutfit, DefaultOutfit, Visibility }
+    static SadieRepair SadieRecovery(bool ready,bool dressed,bool hidden,bool saved,int preset,int presets,int attempts){
+        if(ready&&dressed)return hidden?SadieRepair.Visibility:SadieRepair.None;
+        if(attempts>=3)return SadieRepair.None;
+        if(attempts==0&&saved)return SadieRepair.SavedOutfit;
+        if(attempts==2&&preset!=0&&presets>0)return SadieRepair.DefaultOutfit;
+        return SadieRepair.NativeOutfit;
+    }
+    bool RecoverSadie(long now,int ped,int preset,bool ready,bool dressed,WornLook known){
+        if(now<sadieRepairAt||!STREAMING.HAS_MODEL_LOADED(Profile.Sadie))return false;
+        bool hidden=!ENTITY.IS_ENTITY_VISIBLE(ped)||ENTITY.GET_ENTITY_ALPHA(ped)==0;
+        var action=SadieRecovery(ready,dressed,hidden,known!=null,preset,PED.GET_NUM_META_PED_OUTFITS(ped),sadieRepairs);
+        if(action==SadieRepair.None)return false;
+        if(action==SadieRepair.Visibility){
+            ENTITY.SET_ENTITY_VISIBLE(ped,true);
+            if(ENTITY.GET_ENTITY_ALPHA(ped)==0)ENTITY.RESET_ENTITY_ALPHA(ped);
+            Log("Wardrobe: restored Sadie's visibility after her outfit became ready");
+            return false;
+        }
+        sadieRepairs++;
+        sadieRepairAt=now+950;
+        scanAfter=sadieRepairAt;
+        switch(action){
+        case SadieRepair.SavedOutfit:
+            Apply(ped,known.Outfit);
+            break;
+        case SadieRepair.NativeOutfit:
+            CoopMethod("SelfLook","Redress").Invoke(null,null);
+            break;
+        case SadieRepair.DefaultOutfit:
+            PED._EQUIP_META_PED_OUTFIT_PRESET(ped,0,false);
+            PED._UPDATE_PED_VARIATION(ped,false,true,true,true,false);
+            sadieFallback=true;
+            resetOutfit=repairOutfit=false;
+            selectedLook=null;
+            break;
+        }
+        sampleLook=null;
+        Log($"Wardrobe: Sadie recovery {action}, attempt {sadieRepairs}");
+        return true;
+    }
+    static bool NeedsCharlesWhistle(uint model,bool swapped,int ped,int configuredPed)=>
+        model==Profile.Charles&&swapped&&ped!=0&&ped!=configuredPed;
+    void ConfigureCharlesWhistle(int ped){
+        // Give the player ped a male whistle profile without replacing Charles's ambient dialogue.
+        AUDIO._SET_VOFX_PED_VOICE(ped,CharlesWhistleVoice);
+        AUDIO._SET_WHISTLE_CONFIG_FOR_PED(ped,"Ped.WhistlePitch",0.35f);
+        AUDIO._SET_WHISTLE_CONFIG_FOR_PED(ped,"Ped.WhistleClarity",0.65f);
+        AUDIO._SET_WHISTLE_CONFIG_FOR_PED(ped,"Ped.WhistleShape",1f);
+        whistlePed=ped;
+        Log($"Charles: configured player whistle on ped {ped}");
+    }
+    static readonly uint CharlesWhistleVoice=Profile.Joaat("VOFX_PLAYER_MALE01");
     void AutoTick(object sender,EventArgs e){
         long now=Environment.TickCount64;
         if(now<scanAfter||!CheckCoopContract(now))return;
@@ -1560,12 +1618,18 @@ public sealed class JohnLook : Script {
             bool managed=Profile.ManagedModel(model)&&Status<bool>("SelfLook","Swapped");
             int preset=managed?CoopOutfit():-1;
             if(inWardrobe&&!wardrobe)nativeOutfitUntil=now+NativeOutfitWindow;
-            if(managed&&model==observedModel&&observedPreset>=0&&preset!=observedPreset)
+            if(managed&&model==observedModel&&observedPreset>=0&&preset!=observedPreset){
                 SelectLook(model,preset);    // a new preset selected through either menu
+                if(sadieFallback){
+                    sadieFallback=false;
+                    wardrobeModel=0;
+                }
+            }
             bool newPedOrPreset=ped!=observedPed||model!=observedModel||preset!=observedPreset;
             bool wardrobeChanged=wardrobe!=inWardrobe;
             if(newPedOrPreset||camp!=inCamp||onHorse!=mounted||wardrobeChanged){
                 resetOutfit|=ped!=observedPed||model!=observedModel||camp!=inCamp;
+                if(ped!=observedPed||model!=observedModel||camp!=inCamp||(inWardrobe&&!wardrobe))whistlePed=0;
                 repairOutfit=true;
                 captureAfter=0;
                 if(DropPendingRestore(newPedOrPreset,wardrobeChanged)){
@@ -1577,14 +1641,20 @@ public sealed class JohnLook : Script {
                 rejectedLook=0;
             }
             observedPed=ped; observedModel=model; observedPreset=preset; inCamp=camp; mounted=onHorse; inWardrobe=wardrobe;
-            if(!managed||(model==Profile.John&&!auto)||wardrobe||wheelHeld||verifyAt!=0||now-lastAction<2200||!CanRepair(ped)){
+            if(!managed||(model==Profile.John&&!auto)||wardrobe||wheelHeld||verifyAt!=0||now-lastAction<2200||!CanRepair(ped,false)){
                 if(restoreLook==null)sampleLook=null;
                 return;
             }
 
             var key=(model,preset);
-            uint nativeOutfit=PED._GET_PED_META_OUTFIT_HASH(ped);
+            bool ready=PED.IS_PED_READY_TO_RENDER(ped);
+            bool recoveringSadie=model==Profile.Sadie&&wardrobeModel==model;
             int count=PED._GET_NUM_COMPONENTS_IN_PED(ped);
+            if(recoveringSadie&&restoreLook==null&&(!ready||count<5)&&RecoverSadie(now,ped,preset,ready,false,LastLook(key)))return;
+            if(!ready)return;
+            if(NeedsCharlesWhistle(model,managed,ped,whistlePed))ConfigureCharlesWhistle(ped);
+
+            uint nativeOutfit=PED._GET_PED_META_OUTFIT_HASH(ped);
             if(nativeOutfit!=0&&observedNativeOutfit!=0&&nativeOutfit!=observedNativeOutfit&&restoreLook==null&&!resetOutfit)
                 nativeOutfitUntil=now+NativeOutfitWindow;
             bool piecesChanged=nativeOutfit!=observedNativeOutfit||count!=observedComponents;
@@ -1595,6 +1665,13 @@ public sealed class JohnLook : Script {
             if(current.Tags.Count!=count)return;
             uint sig=Fingerprint(current);
             var known=LastLook(key);
+            if(recoveringSadie&&restoreLook==null){
+                if(RecoverSadie(now,ped,preset,true,ClothingPieces(cats)>0&&HeadOf(current,cats)!=0,known))return;
+                if(sadieFallback){
+                    captureAfter=now+1000;
+                    return;
+                }
+            }
             bool outfitWindow=now<nativeOutfitUntil&&known?.Categories!=null;
             bool nativeSelection=outfitWindow&&(wardrobeModel==0||(model==Profile.John&&!resetOutfit))&&ClothingPieces(cats)>0&&
                 !SameAppearance(Clothing(current,cats),Clothing(known.Outfit,known.Categories));

@@ -266,6 +266,26 @@ static class DryTest {
             .Invoke(null,new object[]{identity,wardrobe});
         Check(!DropRestore(false,false)&&DropRestore(true,false)&&DropRestore(false,true),
             "mount and camp keep the pending look for the same ped and preset; a new identity or wardrobe invalidates it");
+        string RecoverSadie(bool ready,bool dressed,bool hidden,bool saved,int preset,int presets,int tries)=>
+            jl.GetMethod("SadieRecovery",S).Invoke(null,new object[]{ready,dressed,hidden,saved,preset,presets,tries}).ToString();
+        Check(RecoverSadie(false,false,true,true,4,8,0)=="SavedOutfit"&&
+            RecoverSadie(false,false,true,false,4,8,0)=="NativeOutfit"&&
+            RecoverSadie(true,false,true,true,4,8,1)=="NativeOutfit",
+            "invisible Sadie after wardrobe: tries saved clothes, then the selected native preset");
+        Check(RecoverSadie(true,false,true,true,4,8,2)=="DefaultOutfit"&&
+            RecoverSadie(true,false,true,true,4,8,3)=="None"&&
+            RecoverSadie(true,false,true,true,0,8,2)=="NativeOutfit",
+            "Sadie's default fallback is bounded and used only when it differs from the selected preset");
+        Check(RecoverSadie(true,true,true,true,4,8,2)=="Visibility"&&
+            RecoverSadie(true,true,false,true,4,8,2)=="None",
+            "Sadie is made visible only after a complete outfit is ready");
+        bool Whistle(uint model,bool swapped,int ped,int last)=>(bool)jl.GetMethod("NeedsCharlesWhistle",S)
+            .Invoke(null,new object[]{model,swapped,ped,last});
+        uint charles=Category("cs_charlessmith");
+        Check(Whistle(charles,true,102,101)&&!Whistle(charles,true,102,102)&&
+            !Whistle(charles,false,102,0)&&!Whistle(Category("cs_mrsadler"),true,102,0)&&
+            !Whistle(Category("mp_male"),true,102,0),
+            "the player whistle is configured once per Charles ped; Sadie and Online retain their own setup");
 
         foreach(var n in new[]{"John.look","John-3.look","John-5.look"}){
             var s=read(n); Check(same(withFace(s,face),s),n+" already consistent: merge is a no-op");
