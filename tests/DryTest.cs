@@ -231,6 +231,18 @@ static class DryTest {
         Check(Has(repaired,johnTorso)&&Has(repaired,johnLegs)&&!Has(repaired,wrongTorso)&&!Has(repaired,wrongLegs),
             "camp reset with John's face already on: replaces Arthur torso and legs");
         Check(m4.Tags.All(t=>Has(repaired,t.Drawable)),"full body repair keeps selected clothes, face, hair and beard");
+        var rebuildJohn=jl.GetMethod("JohnWithActiveFace",S);
+        var fromSaved=(Appearance)rebuildJohn.Invoke(null,new object[]{s4,null,face});
+        Check(same(fromSaved,m4)&&Has(fromSaved,0xC266C5FA)&&!Has(fromSaved,0xCF62E176),
+            "Sadie to John: a restored disk outfit gets active hair, beard and player head");
+        const uint unknownHead=911;
+        var rejoinLook=new Appearance{Model=face.Model,Tags=new List<MetaTag>(repaired.Tags){
+            new MetaTag{Drawable=unknownHead}}};
+        uint[] restoreCats=repaired.Tags.Select(t=>t.Drawable==johnTorso?upper:t.Drawable==johnLegs?lower:
+            (uint)knownCategory.Invoke(null,new object[]{t.Drawable})).Concat(new[]{0x378AD10Cu}).ToArray();
+        var fromLive=(Appearance)rebuildJohn.Invoke(null,new object[]{rejoinLook,restoreCats,face});
+        Check(same(fromLive,repaired)&&!Has(fromLive,unknownHead)&&Has(fromLive,johnTorso)&&Has(fromLive,johnLegs),
+            "Sadie to John: live categories remove an unmapped head and retain John's torso and legs");
         const uint arthur=0x0D7114C9;
         bool RetryModel(uint w,uint m,bool scene,int retries)=>(bool)jl.GetMethod("RetryWardrobeModel",S)
             .Invoke(null,new object[]{w,m,arthur,scene,retries});

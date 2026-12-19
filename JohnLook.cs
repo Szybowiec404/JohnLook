@@ -1442,6 +1442,8 @@ public sealed class JohnLook : Script {
         Profile.Check(target);
         return target;
     }
+    static Appearance JohnWithActiveFace(Appearance outfit,uint[] categories,Appearance face)=>
+        categories==null?WithFace(outfit,face):JohnBody(outfit,categories,face,default,null,false);
     void SelectLook(uint model,int preset){
         var key=(model,preset);
         wornLooks.Remove(key);
@@ -1600,19 +1602,25 @@ public sealed class JohnLook : Script {
                (sampleLook is WornLook before && !SameAppearance(Clothing(before.Outfit,before.Categories),Clothing(current,cats)))&&
                !SameAppearance(current,pending)) restoreLook=null;
             if(restoreLook is Appearance retry){
+                bool matches=SameAppearance(current,retry);
+                if(!matches&&restoreAttempts<5){
+                    // Mounting and loading can hold player control past the original verification window.
+                    restoreAttempts++;
+                    restoreUntil=Math.Max(restoreUntil,now+700);
+                    scanAfter=now+600;
+                    Apply(ped,retry);
+                    return;
+                }
                 if(now>=restoreUntil){
                     restoreLook=null;
-                    if(!SameAppearance(current,retry)){
+                    if(!matches){
                         rejectedLook=sig;
                         if(selectedLook==key)selectedLook=null;
                         Log($"Full look did not settle on ped {ped}");
                         return;
                     }
+                    resetOutfit=repairOutfit=false;
                     RememberLook(key,new WornLook(current,cats));
-                }else if(!SameAppearance(current,retry)&&restoreAttempts<5){
-                    restoreAttempts++;
-                    scanAfter=now+600;
-                    Apply(ped,retry);
                 }
                 return;
             }
@@ -1648,9 +1656,15 @@ public sealed class JohnLook : Script {
                 var face=ReadOrCaptureNativeFace(ped,current,cats);
                 target=JohnBody(wardrobeClothes.Outfit,wardrobeClothes.Categories,face,body.Outfit,body.Categories,true);
                 nativeSelection=true;
-            }else if(resetOutfit&&known!=null&&!nativeSelection)target=known.Outfit;
-            else if(model==Profile.John){
-                if(!ArthurHead(head)&&!AnyJohn(head))return;
+            }else if(resetOutfit&&known!=null&&!nativeSelection){
+                target=known.Outfit;
+                // A cached full outfit can predate the selected hair and beard or even carry an NPC head.
+                if(model==Profile.John&&TryStoredFace(out var activeFace)){
+                    try{ target=JohnWithActiveFace(target,known.Categories,activeFace); }
+                    catch(InvalidDataException ex){ Log("Cached John outfit: "+ex.Message); }
+                }
+            }else if(model==Profile.John){
+                if(!cats.Contains(Head))return;
                 var face=ReadOrCaptureNativeFace(ped,current,cats);
                 bool useSkin=known?.Categories!=null&&(sameClothes||nativeSelection||ArthurHead(head));
                 target=JohnBody(current,cats,face,known?.Outfit??default,known?.Categories,useSkin);
