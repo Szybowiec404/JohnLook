@@ -239,10 +239,21 @@ static class DryTest {
         Check(!RetryModel(m4.Model,m4.Model,false,0)&&!RetryModel(0,arthur,false,0)&&
             !RetryModel(m4.Model,arthur,true,0)&&!RetryModel(m4.Model,arthur,false,2),
             "wardrobe does not repeat an accepted model, undo an explicit choice, interrupt a scene or retry indefinitely");
-        bool ConfirmOutfit(Appearance entry,Appearance preview,Appearance story)=>(bool)jl.GetMethod("ConfirmWardrobeOutfit",S)
-            .Invoke(null,new object[]{entry,preview,story});
-        Check(ConfirmOutfit(s4,m4,m4)&&!ConfirmOutfit(s4,m4,s4)&&!ConfirmOutfit(s4,s4,s4),
-            "wardrobe keeps a changed outfit only when Co-op also captured it replacing the story model");
+        uint shirt=Category("shirts_full"), boots=Category("boots");
+        var entry=new Appearance{Model=arthur,Tags=new List<MetaTag>{new(){Drawable=301},new(){Drawable=320}}};
+        var preview=new Appearance{Model=arthur,Tags=new List<MetaTag>{new(){Drawable=302,Albedo=2},new(){Drawable=320}}};
+        var confirmed=new Appearance{Model=arthur,Tags=new List<MetaTag>{
+            new(){Drawable=302,Albedo=2,Material=21,Tint0=9},new(){Drawable=320},new(){Drawable=777}}};
+        bool ConfirmOutfit(Appearance a,Appearance b,Appearance c)=>(bool)jl.GetMethod("ConfirmWardrobeOutfit",S)
+            .Invoke(null,new object[]{a,b,c,new[]{shirt,boots}});
+        Check(ConfirmOutfit(entry,preview,confirmed)&&ConfirmOutfit(entry,preview,preview),
+            "wardrobe keeps confirmed clothing when dirt, tint and incidental pieces change");
+        Check(!ConfirmOutfit(entry,preview,entry)&&!ConfirmOutfit(entry,entry,confirmed),
+            "wardrobe rejects a cancelled preview and a story change lacking the selected garments");
+        bool DropRestore(bool identity,bool wardrobe)=>(bool)jl.GetMethod("DropPendingRestore",S)
+            .Invoke(null,new object[]{identity,wardrobe});
+        Check(!DropRestore(false,false)&&DropRestore(true,false)&&DropRestore(false,true),
+            "mount and camp keep the pending look for the same ped and preset; a new identity or wardrobe invalidates it");
 
         foreach(var n in new[]{"John.look","John-3.look","John-5.look"}){
             var s=read(n); Check(same(withFace(s,face),s),n+" already consistent: merge is a no-op");
@@ -254,6 +265,8 @@ static class DryTest {
         Directory.CreateDirectory(dir);
         try{
             Action<string,Appearance> save=(n,a)=>prof.GetMethod("Save",S).Invoke(null,new object[]{Path.Combine(dir,n),a});
+            save(Path.Combine("new","profile.look"),repaired);
+            Check(same(read2(dir,Path.Combine("new","profile.look")),repaired),"first save can create its data directory");
             var lastLookPath=jl.GetMethod("LastLookPath",S);
             string LastPath(uint model,int preset)=>(string)lastLookPath.Invoke(null,new object[]{dir,model,preset});
             string last=LastPath(m4.Model,0);

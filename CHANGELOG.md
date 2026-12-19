@@ -2,6 +2,7 @@
 
 ## 1.6.1 Preview
 - Play as Hosea, Javier, Dutch, Abigail, or epilogue Jack in either menu. Outfits shows the selected character's native presets, using the game's count and skipping outfits found empty.
+- Catch short horse-wheel input, keep the current repair when mounting, and cancel writes for unverified outfits. Compare clothing when confirming a wardrobe choice and wait until the wardrobe closes before requesting the chosen model again.
 
 ## 1.6.0 Preview
 - Track the full selected appearance across ped changes, camp setup and teardown, native outfit changes and mounting. Restore John's hair, beard, torso and legs together. Verify the applied pieces after streaming and retry in the saddle when needed.
