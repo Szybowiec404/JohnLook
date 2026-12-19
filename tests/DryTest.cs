@@ -217,6 +217,13 @@ static class DryTest {
         Directory.CreateDirectory(dir);
         try{
             Action<string,Appearance> save=(n,a)=>prof.GetMethod("Save",S).Invoke(null,new object[]{Path.Combine(dir,n),a});
+            var lastLookPath=jl.GetMethod("LastLookPath",S);
+            string LastPath(uint model,int preset)=>(string)lastLookPath.Invoke(null,new object[]{dir,model,preset});
+            string last=LastPath(m4.Model,0);
+            save(Path.GetFileName(last),repaired);
+            Check(same(read2(dir,Path.GetFileName(last)),repaired),"last outfit round trip includes the repaired body");
+            Check(last!=LastPath(m4.Model,1)&&last!=LastPath(Category("cs_charlessmith"),0),
+                "last outfit is isolated by model and preset, including preset 1");
             save("Motherhood.face",face);
             Check(same(read2(dir,"Motherhood.face"),face),"style file save/read round trip");
 
