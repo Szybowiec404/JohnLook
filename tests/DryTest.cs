@@ -171,6 +171,17 @@ static class DryTest {
         var asm=Assembly.LoadFrom(dll);
         var jl=asm.GetType("Piec.JohnLook",true); var prof=asm.GetType("Piec.Profile",true);
         const BindingFlags S=BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.Public;
+        var contractType=asm.GetType("Piec.CoopContract",true);
+        var contract=Activator.CreateInstance(contractType,new object[]{typeof(RDR2Coop.Mod.CoopScript).Assembly});
+        var missing=(List<string>)contractType.GetField("Missing").GetValue(contract);
+        Check(missing.Count==0,"Co-op reflection contract"+(missing.Count==0?"":": "+string.Join(", ",missing)));
+        var binding=contractType.GetMethod("Find").MakeGenericMethod(typeof(PropertyInfo))
+            .Invoke(contract,new object[]{"SelfLook","ForeignTakenOver",false});
+        Console.WriteLine("INFO Co-op foreign-clothes handoff "+(binding!=null?"available":"unavailable"));
+        var incompatible=Activator.CreateInstance(contractType,new object[]{typeof(string).Assembly});
+        var incompatibleMembers=(List<string>)contractType.GetField("Missing").GetValue(incompatible);
+        Check(incompatibleMembers.Contains("SelfLook.Want")&&incompatibleMembers.Contains("SettingsTab.SaveAppear")&&
+            incompatibleMembers.Contains("Looks.Apply"),"incompatible Co-op reports missing contract members together");
         Func<string,Appearance> read=p=>(Appearance)prof.GetMethod("Read",S).Invoke(null,new object[]{Path.Combine(data,p)});
         Func<Appearance,Appearance,Appearance> withFace=(o,f)=>(Appearance)jl.GetMethod("WithFace",S).Invoke(null,new object[]{o,f});
         Func<Appearance,Appearance,bool> same=(a,b)=>(bool)jl.GetMethod("SameAppearance",S).Invoke(null,new object[]{a,b});
@@ -236,6 +247,20 @@ static class DryTest {
             Check(same(read2(dir,Path.GetFileName(last)),repaired),"last outfit round trip includes the repaired body");
             Check(last!=LastPath(m4.Model,1)&&last!=LastPath(Category("cs_charlessmith"),0),
                 "last outfit is isolated by model and preset, including preset 1");
+            save(Path.GetFileName(last),m4);
+            save(Path.GetFileName(last),s4);
+            Check(same(read2(dir,Path.GetFileName(last)),s4)&&same(read2(dir,Path.GetFileName(last)+".bak"),m4)&&
+                Directory.GetFiles(dir,"*.bak").Length==1,"repeated saves rotate one backup containing the previous outfit");
+            foreach(int n in Enumerable.Range(1,4)){
+                string legacy=last+"."+n.ToString("x32")+".bak";
+                File.WriteAllText(legacy,n.ToString());
+                File.SetLastWriteTimeUtc(legacy,new DateTime(2026,1,n,0,0,0,DateTimeKind.Utc));
+            }
+            File.WriteAllText(Path.Combine(dir,"keep.user.bak"),"user backup");
+            prof.GetMethod("TrimLegacyBackups",S).Invoke(null,new object[]{dir});
+            Check(Directory.GetFiles(dir,Path.GetFileName(last)+".*.bak").Length==2&&
+                File.Exists(last+"."+4.ToString("x32")+".bak")&&File.Exists(last+"."+3.ToString("x32")+".bak")&&
+                File.Exists(Path.Combine(dir,"keep.user.bak")),"legacy retention keeps the two newest and preserves an unrelated backup");
             save("Motherhood.face",face);
             Check(same(read2(dir,"Motherhood.face"),face),"style file save/read round trip");
 

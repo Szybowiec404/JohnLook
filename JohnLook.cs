@@ -1,6 +1,7 @@
 // JohnLook for RDR2 Co-op 0.9.3. Local John appearance repair, including during story missions.
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.IO;
 using System.Reflection;
@@ -66,9 +67,43 @@ internal static class Profile {
         try {
             File.WriteAllBytes(tmp,Encode(a));
             if(Read(tmp).Signature()!=a.Signature()) throw new IOException("Verification failed");
-            if(File.Exists(path)) File.Replace(tmp,path,path+"."+Guid.NewGuid().ToString("N")+".bak");
-            else File.Move(tmp,path);
+            CommitFile(tmp,path);
         } finally { if(File.Exists(tmp)) File.Delete(tmp); }
+    }
+    public static void SaveLines(string path,IEnumerable<string> lines){
+        string tmp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
+        try {
+            File.WriteAllLines(tmp,lines);
+            CommitFile(tmp,path);
+        } finally { if(File.Exists(tmp))File.Delete(tmp); }
+    }
+    static void CommitFile(string tmp,string path){
+        if(File.Exists(path)){
+            string stagedBackup=tmp+".bak";
+            try{
+                File.Copy(path,stagedBackup);
+                File.Move(stagedBackup,path+".bak",true);
+            }finally{ if(File.Exists(stagedBackup))File.Delete(stagedBackup); }
+        }
+        File.Move(tmp,path,true);
+    }
+    public static void TrimLegacyBackups(string root){
+        // Keep at most two old format backups per file, plus the single current .bak.
+        var backups=new List<(string target,FileInfo file)>();
+        foreach(var file in new DirectoryInfo(root).EnumerateFiles("*.bak")){
+            string stem=Path.GetFileNameWithoutExtension(file.Name);
+            string stamp=Path.GetExtension(stem).TrimStart('.');
+            string target=Path.GetFileNameWithoutExtension(stem);
+            string extension=Path.GetExtension(target);
+            bool legacy=(extension.Equals(".look",StringComparison.OrdinalIgnoreCase)||extension.Equals(".face",StringComparison.OrdinalIgnoreCase))
+                && Guid.TryParseExact(stamp,"N",out _);
+            legacy|=target.Equals("Style.face",StringComparison.OrdinalIgnoreCase)&&
+                DateTime.TryParseExact(stamp,"yyyyMMdd-HHmmss",CultureInfo.InvariantCulture,DateTimeStyles.None,out _);
+            if(legacy)backups.Add((target,file));
+        }
+        foreach(var group in backups.GroupBy(b=>b.target,StringComparer.OrdinalIgnoreCase))
+            foreach(var backup in group.OrderByDescending(b=>b.file.LastWriteTimeUtc).ThenByDescending(b=>b.file.Name).Skip(2))
+                backup.file.Delete();
     }
 }
 // ---- 1.5.13 menu tabs: what each tab lists for the character worn now. Pure (DryTest): rows are (label, id) and the
@@ -227,6 +262,69 @@ internal static class GuiModel {
         return lines;
     }
 }
+internal sealed class CoopContract {
+    const BindingFlags StaticMembers=BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic;
+    static CoopContract loaded;
+    public static CoopContract Current=>loaded??=new CoopContract(typeof(RDR2Coop.Mod.CoopScript).Assembly);
+    readonly Dictionary<(string type,string name),MemberInfo> members=new();
+    public readonly List<string> Missing=new();
+    public readonly string Version;
+
+    public CoopContract(Assembly assembly){
+        Version=assembly.GetName().Version.ToString();
+        var types=new Dictionary<string,Type>();
+        Type Find(string name){
+            if(!types.TryGetValue(name,out var type))
+                types[name]=type=assembly.GetType("RDR2Coop.Mod."+name);
+            return type;
+        }
+        void Add(string type,string name,MemberInfo member,bool required){
+            if(member!=null)members.Add((type,name),member);
+            else if(required)Missing.Add(type+"."+name);
+        }
+        void Prop(string type,string name,Type value,bool writable=false,bool required=true){
+            var property=Find(type)?.GetProperty(name,StaticMembers);
+            Add(type,name,property?.GetMethod!=null&&property.PropertyType==value&&(!writable||property.SetMethod!=null)?property:null,required);
+        }
+        void Method(string type,string name,Type result,bool required,params Type[] args){
+            var method=Find(type)?.GetMethod(name,StaticMembers,null,args,null);
+            Add(type,name,method?.ReturnType==result?method:null,required);
+        }
+        void Field(string type,string name,Type value){
+            var field=Find(type)?.GetField(name,StaticMembers);
+            Add(type,name,field?.FieldType==value?field:null,true);
+        }
+        Prop("SelfLook","Swapped",typeof(bool));
+        Prop("SelfLook","RealStoryModel",typeof(uint));
+        Prop("SelfLook","OutfitCount",typeof(int));
+        Prop("SelfLook","ForeignTakenOver",typeof(bool),writable:true,required:false);
+        Prop("MissionProbe","InMissionScene",typeof(bool));
+        Prop("MissionProbe","StoryMission",typeof(bool));
+        Prop("Activities","Busy",typeof(bool));
+        Prop("OnlineWardrobe","NeedsRestart",typeof(bool));
+        Prop("SettingsTab","AppearAs",typeof(string));
+        Prop("PickList","IsOpen",typeof(bool));
+        Prop("PickList","Current",Find("PickList"));
+        Field("SelfLook","_outfit",typeof(int));
+        Field("SelfLook","_ownLook",typeof(Appearance));
+        Method("SelfLook","Want",typeof(void),true,typeof(uint));
+        Method("Looks","Capture",typeof(Appearance),true,typeof(int));
+        Method("Looks","Apply",typeof(void),true,typeof(int),typeof(Appearance));
+        Method("SettingsTab","SaveAppear",typeof(void),true,typeof(string),typeof(bool));
+        Method("SettingsTab","Save",typeof(bool),true,typeof(string),typeof(string),typeof(string));
+        Method("PickList","Open",typeof(void),true,typeof(string),typeof(IList<(string,Action)>),typeof(Action),typeof(string),typeof(int),typeof(Action<int>),typeof(int));
+        var color=typeof(System.Drawing.Color);
+        Method("Ui","Box",typeof(void),true,typeof(float),typeof(float),typeof(float),typeof(float),color);
+        Method("Ui","TextAt",typeof(void),true,typeof(string),typeof(float),typeof(float),typeof(float),color,typeof(string));
+        Method("Ui","Centered",typeof(void),false,typeof(bool));
+        Method("Ui","Sprite",typeof(bool),false,typeof(string),typeof(string),typeof(float),typeof(float),typeof(float),typeof(float),color);
+    }
+    public T Find<T>(string type,string name,bool required=true) where T:MemberInfo{
+        if(members.TryGetValue((type,name),out var found))return (T)found;
+        if(!required)return null;
+        throw new MissingMemberException("Incompatible Co-op "+Version,type+"."+name);
+    }
+}
 // Co-op's own screen drawing (RDR2Coop.Mod.Ui: text kept alive in unmanaged memory, so it doesn't flicker; the 16:9 grid
 // on wide screens), found once by reflection. Missing members: Ready stays false and the menu stays a list.
 internal static class CoopUi {
@@ -235,14 +333,11 @@ internal static class CoopUi {
     public static string Bind(){
         if(Ready) return null;
         try{
-            var ui=typeof(RDR2Coop.Mod.CoopScript).Assembly.GetType("RDR2Coop.Mod.Ui",true);
-            const BindingFlags S=BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic;
-            var c=typeof(System.Drawing.Color);
-            box=ui.GetMethod("Box",S,null,new[]{typeof(float),typeof(float),typeof(float),typeof(float),c},null);
-            text=ui.GetMethod("TextAt",S,null,new[]{typeof(string),typeof(float),typeof(float),typeof(float),c,typeof(string)},null);
-            centered=ui.GetMethod("Centered",S,null,new[]{typeof(bool)},null);
-            sprite=ui.GetMethod("Sprite",S,null,new[]{typeof(string),typeof(string),typeof(float),typeof(float),typeof(float),typeof(float),c},null);
-            if(box==null||text==null) return "Co-op Ui.Box/TextAt not found";
+            var api=CoopContract.Current;
+            box=api.Find<MethodInfo>("Ui","Box");
+            text=api.Find<MethodInfo>("Ui","TextAt");
+            centered=api.Find<MethodInfo>("Ui","Centered",false);
+            sprite=api.Find<MethodInfo>("Ui","Sprite",false);
             Ready=true; return null;
         }catch(Exception ex){ return ex.GetBaseException().Message; }
     }
@@ -297,6 +392,9 @@ public sealed class JohnLook : Script {
         Tick+=TabTick;
         Tick+=GuiTick;   // 1.5.14 graphic panel: draws and reads the pad only while it is open
         Log($"JohnLook 1.6.0 preview / gui={(gui?"Graphic":"List")} / menu={menuKey} alt={altMenuKey} pad={(padMenu?padName:"off")} / Ctrl+PageDown or Ctrl+PageUp / Ctrl+F8 capture, Shift+F8 apply, Ctrl+Shift+F8 undo");
+        CheckCoopContract(Environment.TickCount64);
+        try { Profile.TrimLegacyBackups(Root); }
+        catch(Exception ex) when(Recoverable(ex)){ Log("Backup cleanup: "+ex.GetBaseException().Message); }
         FirstRunStyle();
     }
     // A shipped or user-made Start.face becomes the active hair and beard style once; clothes are never touched here.
@@ -397,7 +495,7 @@ public sealed class JohnLook : Script {
     int reopenRow=-1, styleSlot=1;
     object ourList;
     Action Keep(int row,Action act)=>()=>{act();OpenMenu(row);if(pendingMenuAction!=null)reopenRow=row;};
-    object CurrentList()=>Mod("PickList").GetProperty("Current",BindingFlags.Public|BindingFlags.Static|BindingFlags.NonPublic)?.GetValue(null);
+    object CurrentList()=>CoopContract.Current.Find<PropertyInfo>("PickList","Current").GetValue(null);
 
     void OpenMenu(int start=0,bool refresh=false) {
         try {
@@ -410,8 +508,7 @@ public sealed class JohnLook : Script {
                 Log("Menu key received during "+blockedBy);
                 return;
             }
-            var pick=Mod("PickList");
-            if(!(refresh&&ourList!=null&&ReferenceEquals(CurrentList(),ourList)) && (bool)pick.GetProperty("IsOpen").GetValue(null)){
+            if(!(refresh&&ourList!=null&&ReferenceEquals(CurrentList(),ourList))&&Status<bool>("PickList","IsOpen")){
                 Log("Menu key received while another Co-op menu was open");
                 return;
             }
@@ -424,7 +521,7 @@ public sealed class JohnLook : Script {
             var state=ReadState();
             foreach(var (label,id) in MenuTabs.Rows(tab,state)){ int row=rows.Count; var act=RowAction(id,state); rows.Add((label,act==null?(Action)(()=>OpenMenu(row,true)):Keep(row,act))); }
             string pad=PAD.IS_USING_KEYBOARD_AND_MOUSE(0)?"Q/E or Left/Right":"LB/RB";
-            pick.GetMethod("Open",BindingFlags.Public|BindingFlags.Static).Invoke(null,
+            CoopMethod("PickList","Open").Invoke(null,
                 new object[]{"JohnLook   "+MenuTabs.Header(tab),rows,(Action)(()=>reopenRow=-1),pad+": tabs. "+MenuTabs.Hint(tab,state),0,null,Math.Max(0,Math.Min(start,rows.Count-1))});
             ourList=CurrentList();
             if(!refresh)Log($"Menu opened ({MenuTabs.Names[tab]}, {state.Who})");
@@ -495,9 +592,8 @@ public sealed class JohnLook : Script {
         }catch(Exception ex) when(Recoverable(ex)){ Say("Appear as unavailable: "+ex.GetBaseException().Message); }
     }
     static void CoopSave(string section,string key,string value){
-        var t=Mod("SettingsTab");
-        if(section==null) t.GetMethod("SaveAppear",BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.Public).Invoke(null,new object[]{value,false});
-        else if(!(bool)t.GetMethod("Save",BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.Public).Invoke(null,new object[]{section,key,value}))
+        if(section==null) CoopMethod("SettingsTab","SaveAppear").Invoke(null,new object[]{value,false});
+        else if(!(bool)CoopMethod("SettingsTab","Save").Invoke(null,new object[]{section,key,value}))
             throw new InvalidOperationException("Co-op did not save "+key);
     }
     void NextPadMenu(){
@@ -507,22 +603,7 @@ public sealed class JohnLook : Script {
         Log($"Controller shortcut: {MenuTabs.PadLabel(next)}");
     }
     // One [Controls] value written in place (the old file kept as JohnLook.ini.bak); other lines untouched.
-    static void WriteControl(string key,string valueAndNote){
-        try{
-            string path=Path.Combine(Root,"JohnLook.ini");
-            var lines=File.Exists(path)?File.ReadAllLines(path).ToList():new List<string>{"[Controls]"};
-            bool controls=false, done=false;
-            for(int i=0;i<lines.Count&&!done;i++){
-                string l=lines[i].Trim();
-                if(l.StartsWith("[")){ if(controls){ lines.Insert(i,key+"="+valueAndNote); done=true; } controls=l.Equals("[Controls]",StringComparison.OrdinalIgnoreCase); continue; }
-                int eq=l.IndexOf('=');
-                if(controls&&eq>0&&l.Substring(0,eq).Trim().Equals(key,StringComparison.OrdinalIgnoreCase)){ lines[i]=key+"="+valueAndNote; done=true; }
-            }
-            if(!done){ if(!controls) lines.Add("[Controls]"); lines.Add(key+"="+valueAndNote); }
-            if(File.Exists(path))File.Copy(path,path+".bak",true);
-            File.WriteAllLines(path,lines);
-        }catch(Exception ex) when(Recoverable(ex)){ Log(key+" not saved: "+ex.GetBaseException().Message); }
-    }
+    static void WriteControl(string key,string valueAndNote)=>SaveIni("Controls",key,valueAndNote);
     bool OurListOpen(){ try{ return ourList!=null&&ReferenceEquals(CurrentList(),ourList); }catch(Exception ex) when(Recoverable(ex)){ return false; } }
     void SwitchTab(int by){
         tab=MenuTabs.Step(tab,by);
@@ -656,7 +737,7 @@ public sealed class JohnLook : Script {
         int p=PLAYER.PLAYER_PED_ID();
         if(p==0||ENTITY.IS_ENTITY_DEAD(p)) return "player dead";
         if(Status<bool>("MissionProbe","InMissionScene")) return "mission scene";
-        if((bool)Mod("PickList").GetProperty("IsOpen").GetValue(null)) return "another Co-op menu";
+        if(Status<bool>("PickList","IsOpen")) return "another Co-op menu";
         return null;
     }
     void GuiTick(object sender,EventArgs e){
@@ -804,15 +885,27 @@ public sealed class JohnLook : Script {
         Log(msg);
         try { RDR2.UI.Screen.DisplaySubtitle("JohnLook: "+msg); } catch(Exception ex) when(Recoverable(ex)) { }
     }
-    static Type Mod(string name) => typeof(RDR2Coop.Mod.CoopScript).Assembly.GetType("RDR2Coop.Mod."+name,true);
-    static T Status<T>(string name,string prop) =>
-        (T)(Mod(name).GetProperty(prop,BindingFlags.Static|BindingFlags.Public)?.GetValue(null)
-            ?? throw new MissingMemberException(name,prop));
+    bool coopChecked;
+    long coopCheckAt;
+    bool CheckCoopContract(long now){
+        if(coopChecked||now<coopCheckAt)return coopChecked;
+        try{
+            var api=CoopContract.Current;
+            coopChecked=true;
+            if(api.Missing.Count>0)Log($"Co-op {api.Version} is incompatible with parts of JohnLook: {string.Join(", ",api.Missing)}");
+            return true;
+        }catch(Exception ex) when(Recoverable(ex)){
+            if(coopCheckAt==0)Log("Co-op bindings unavailable: "+ex.GetBaseException().Message);
+            coopCheckAt=now+5000;
+            return false;
+        }
+    }
+    static MethodInfo CoopMethod(string type,string name)=>CoopContract.Current.Find<MethodInfo>(type,name);
+    static T Status<T>(string type,string name)=>(T)CoopContract.Current.Find<PropertyInfo>(type,name).GetValue(null);
     static Appearance Capture(int ped,bool trace=true) {
         int n=PED._GET_NUM_COMPONENTS_IN_PED(ped);
         if(n<5 || n>Appearance.MaxTags) throw new InvalidDataException("Unsupported piece count "+n);
-        var a=(Appearance)Mod("Looks").GetMethod("Capture",BindingFlags.Static|BindingFlags.Public)
-            .Invoke(null,new object[]{ped});
+        var a=(Appearance)CoopMethod("Looks","Capture").Invoke(null,new object[]{ped});
         Profile.Check(a);
         if(trace)Log($"read pieces={a.Tags.Count}/{n} ID={a.Signature():X8}");
         if(a.Tags.Count!=n) throw new InvalidDataException("Partial capture "+a.Tags.Count+"/"+n);
@@ -820,9 +913,9 @@ public sealed class JohnLook : Script {
     }
     static void Apply(int ped,Appearance a) {
         Profile.Check(a);
-        if(PLAYER.PLAYER_PED_ID()!=ped || ENTITY.GET_ENTITY_MODEL(ped)!=a.Model ||
+        if(PLAYER.PLAYER_PED_ID()!=ped || !ENTITY.DOES_ENTITY_EXIST(ped) || ENTITY.IS_ENTITY_DEAD(ped) || ENTITY.GET_ENTITY_MODEL(ped)!=a.Model ||
            !Status<bool>("SelfLook","Swapped")) throw new InvalidOperationException("Model changed");
-        Mod("Looks").GetMethod("Apply",BindingFlags.Static|BindingFlags.Public).Invoke(null,new object[]{ped,a});
+        CoopMethod("Looks","Apply").Invoke(null,new object[]{ped,a});
     }
     static int RequireJohn(bool capture) {
         int ped=PLAYER.PLAYER_PED_ID();
@@ -988,7 +1081,7 @@ public sealed class JohnLook : Script {
         catch(InvalidDataException ex){ Log($"Companion merge refused ({name}): {ex.Message}"); throw; }
         for(int i=0;i<cats.Length;i++) Log(TagLine("outfit",cats[i],a.Tags[i]));
         Profile.Save(Path.Combine(Root,$"before-{name}-online-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+".look"),a);
-        Mod("Looks").GetMethod("Apply",BindingFlags.Static|BindingFlags.Public).Invoke(null,new object[]{ped,merged});
+        Apply(ped,merged);
         Log($"Companion {name} on {(online==Profile.MpMale?"mp_male":"mp_female")}: {merged.Tags.Count} pieces, skin={(companionBody?"companion":"online")}");
         if(force) Say($"{name}: twarz na stroju Online");
         return true;
@@ -1027,8 +1120,9 @@ public sealed class JohnLook : Script {
         !headChanged||!hasFace||mode=="Off"?null:mode=="Online"&&canOnline?"online":"body";
     void TellCoop(bool takenOver){
         if(coopTold&&coopTakenOver==takenOver) return;
-        try{ Mod("SelfLook").GetProperty("ForeignTakenOver",BindingFlags.Static|BindingFlags.Public)?.SetValue(null,takenOver); coopTold=true; coopTakenOver=takenOver;
-             Log("Co-op foreign-clothes fix "+(takenOver?"handed to JohnLook":"back with Co-op")); }
+        try{ var flag=CoopContract.Current.Find<PropertyInfo>("SelfLook","ForeignTakenOver",false);
+             flag?.SetValue(null,takenOver); coopTold=true; coopTakenOver=takenOver;
+             if(flag!=null)Log("Co-op foreign-clothes fix "+(takenOver?"handed to JohnLook":"back with Co-op")); }
         catch(Exception ex) when(Recoverable(ex)){ coopTold=true; coopTakenOver=takenOver; Log("Co-op foreign-clothes flag: "+ex.GetBaseException().Message+" (older Co-op: it may put the outfit back too)"); }
     }
     void ForeignTick(object sender,EventArgs e){
@@ -1065,7 +1159,7 @@ public sealed class JohnLook : Script {
                 return;
             }
             var merged=CompanionMerge(a,cats,face,fc,true);
-            Mod("Looks").GetMethod("Apply",BindingFlags.Static|BindingFlags.Public).Invoke(null,new object[]{ped,merged});
+            Apply(ped,merged);
             foreignBlocked=Looks(ped);
             Say($"{name}: own face and body back under these clothes");
             Log($"Foreign clothes on {name}: face and body restored ({merged.Tags.Count} pieces)");
@@ -1102,8 +1196,7 @@ public sealed class JohnLook : Script {
             }
             if(at==-1){ lines.Add("["+section+"]"); lines.Add(key+"="+value); }
             else if(at>=0) lines.Insert(end,key+"="+value);
-            if(File.Exists(path)) File.Copy(path,path+".bak",true);
-            File.WriteAllLines(path,lines);
+            Profile.SaveLines(path,lines);
         }catch(Exception ex) when(Recoverable(ex)){ Log("ini save: "+ex.GetBaseException().Message); }
     }
 
@@ -1268,8 +1361,7 @@ public sealed class JohnLook : Script {
     static readonly uint PlayerCamp=Profile.Joaat("player_camp"), PlayerWardrobe=Profile.Joaat("player_wardrobe");
     const uint OpenWheel=0xAC4BD4F1;   // INPUT_OPEN_WHEEL_MENU (weapon, item and horse tabs)
     static bool ScriptRunning(uint script)=>SCRIPTS.GET_NUMBER_OF_THREADS_RUNNING_THE_SCRIPT_WITH_THIS_HASH(script)>0;
-    const BindingFlags CoopPrivate=BindingFlags.Static|BindingFlags.NonPublic;
-    static int CoopOutfit()=>(int)(Mod("SelfLook").GetField("_outfit",CoopPrivate)?.GetValue(null)??0);
+    static int CoopOutfit()=>(int)CoopContract.Current.Find<FieldInfo>("SelfLook","_outfit").GetValue(null);
     // Keep Co-op-dependent metadata out of the script's instance fields.
     sealed class WornLook(Appearance outfit,uint[] categories) {
         public readonly Appearance Outfit=outfit;
@@ -1280,7 +1372,7 @@ public sealed class JohnLook : Script {
     (uint model,int preset)? selectedLook;
     object sampleLook,restoreLook;
     int observedPed,observedPreset,restoreAttempts;
-    uint observedModel;
+    uint observedModel,observedNativeOutfit;
     uint rejectedLook;
     bool inCamp,mounted,inWardrobe,resetOutfit,repairOutfit;
     long restoreUntil,nativeOutfitUntil;
@@ -1345,7 +1437,7 @@ public sealed class JohnLook : Script {
         string value=Status<string>("SettingsTab","AppearAs");
         return value.Length==0?0:Profile.Joaat(value);
     }
-    static Appearance CoopStoryLook()=>(Appearance)(Mod("SelfLook").GetField("_ownLook",CoopPrivate)?.GetValue(null)??default(Appearance));
+    static Appearance CoopStoryLook()=>(Appearance)CoopContract.Current.Find<FieldInfo>("SelfLook","_ownLook").GetValue(null);
     static bool RetryWardrobeModel(uint wanted,uint current,uint story,bool scene,int retries)=>
         wanted!=0&&wanted!=current&&current==story&&!scene&&retries<2;
     static bool ConfirmWardrobeOutfit(Appearance entry,Appearance preview,Appearance story)=>
@@ -1380,7 +1472,7 @@ public sealed class JohnLook : Script {
         }
         if(now<wardrobeRetryAt||(!open&&!CanRepair(ped))||!RetryWardrobeModel(wardrobeModel,model,story,scene,wardrobeRetries))return;
         // Clear Co-op's rapid-reset latch through its normal selector. Keep the configured model and preset.
-        var want=Mod("SelfLook").GetMethod("Want",BindingFlags.Static|BindingFlags.Public);
+        var want=CoopMethod("SelfLook","Want");
         want.Invoke(null,new object[]{0u});
         want.Invoke(null,new object[]{wardrobeModel});
         wardrobeRetries++;
@@ -1389,7 +1481,7 @@ public sealed class JohnLook : Script {
     }
     void AutoTick(object sender,EventArgs e){
         long now=Environment.TickCount64;
-        if(now<scanAfter)return;
+        if(now<scanAfter||!CheckCoopContract(now))return;
         scanAfter=now+250;
         try{
             int ped=PLAYER.PLAYER_PED_ID();
@@ -1406,6 +1498,7 @@ public sealed class JohnLook : Script {
                 SelectLook(model,preset);    // a new preset selected through either menu
             if(ped!=observedPed||model!=observedModel||preset!=observedPreset||camp!=inCamp||onHorse!=mounted||wardrobe!=inWardrobe){
                 resetOutfit|=ped!=observedPed||model!=observedModel||camp!=inCamp;
+                observedNativeOutfit=0;
                 repairOutfit=true;
                 sampleLook=restoreLook=null;
                 rejectedLook=0;
@@ -1418,11 +1511,16 @@ public sealed class JohnLook : Script {
 
             var (current,cats)=CaptureCats(ped);
             if(current.Tags.Count!=PED._GET_NUM_COMPONENTS_IN_PED(ped)) return;
+            uint nativeOutfit=PED._GET_PED_META_OUTFIT_HASH(ped);
+            if(nativeOutfit!=0&&observedNativeOutfit!=0&&nativeOutfit!=observedNativeOutfit&&restoreLook==null&&!resetOutfit)
+                nativeOutfitUntil=now+3800;
+            observedNativeOutfit=nativeOutfit;
             uint sig=Fingerprint(current);
             var key=(model,preset);
             var known=LastLook(key);
-            bool sameClothes=known?.Categories!=null&&SameAppearance(Clothing(current,cats),Clothing(known.Outfit,known.Categories));
-            bool nativeSelection=now<nativeOutfitUntil&&known?.Categories!=null&&!sameClothes&&ClothingPieces(cats)>0;
+            bool outfitWindow=now<nativeOutfitUntil&&known?.Categories!=null;
+            bool nativeSelection=outfitWindow&&ClothingPieces(cats)>0&&
+                !SameAppearance(Clothing(current,cats),Clothing(known.Outfit,known.Categories));
             if(nativeSelection&&restoreLook is Appearance pending&&
                (sampleLook is WornLook before && !SameAppearance(Clothing(before.Outfit,before.Categories),Clothing(current,cats)))&&
                !SameAppearance(current,pending)) restoreLook=null;
@@ -1459,6 +1557,15 @@ public sealed class JohnLook : Script {
                 scanAfter=now+500;
                 return;
             }
+            uint head=HeadOf(current,cats);
+            bool foreignHead=ArthurHead(head)&&model!=Profile.Arthur;
+            if(foreignHead&&Profile.CompanionName(model)!=null&&!resetOutfit&&foreignMode!="Off"&&File.Exists(CompanionFacePath(model))){
+                // The companion's existing Body/Online mode handles a saddlebag outfit for the wrong body.
+                if(nativeSelection)selectedLook=key;
+                return;
+            }
+            bool sameClothes=outfitWindow?!nativeSelection:known?.Categories!=null&&
+                SameAppearance(Clothing(current,cats),Clothing(known.Outfit,known.Categories));
             Appearance target=current;
             if(wardrobeClothes!=null){
                 var body=known?.Categories!=null?known:sample;
@@ -1467,12 +1574,12 @@ public sealed class JohnLook : Script {
                 nativeSelection=true;
             }else if(resetOutfit&&known!=null&&!nativeSelection)target=known.Outfit;
             else if(model==Profile.John){
-                uint head=HeadOf(current,cats);
                 if(!ArthurHead(head)&&!AnyJohn(head))return;
                 var face=ReadOrCaptureNativeFace(ped,current,cats);
                 bool useSkin=known?.Categories!=null&&(sameClothes||nativeSelection||ArthurHead(head));
                 target=JohnBody(current,cats,face,known?.Outfit??default,known?.Categories,useSkin);
-            }else if(known!=null&&(sameClothes||ArthurHead(HeadOf(current,cats))))target=known.Outfit;
+            }else if(known!=null&&(foreignHead||(sameClothes&&(repairOutfit||outfitWindow))))target=known.Outfit;
+            else if(foreignHead)return;
 
             if(nativeSelection){ selectedLook=key; nativeOutfitUntil=0; }
             bool reapply=(repairOutfit&&known!=null)||nativeSelection;
@@ -1564,7 +1671,7 @@ public sealed class JohnLook : Script {
     }
     void ClearStyle(){
         try{
-            if(File.Exists(StylePath))File.Move(StylePath,StylePath+"."+DateTime.Now.ToString("yyyyMMdd-HHmmss")+".bak");
+            if(File.Exists(StylePath))File.Move(StylePath,StylePath+".bak",true);
             Log("Style cleared, story template active");
             ApplyActiveFace();
         }catch(Exception ex) when(Recoverable(ex)){Say(ex.GetBaseException().Message);}
@@ -1697,7 +1804,10 @@ public sealed class JohnLook : Script {
                         Log("Auto waiting for next change; outfit changed during verification");
                     }
                 }
-            } else if(!ok) Say("Roznice w wygladzie. Sprawdz postac i log.");
+            } else if(!ok) {
+                selectedLook=null;
+                Say("Roznice w wygladzie. Sprawdz postac i log.");
+            }
         } catch(Exception ex) when(Recoverable(ex)) { Log("Verification skipped "+ex); }
     }
 }
