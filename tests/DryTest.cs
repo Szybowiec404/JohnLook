@@ -192,6 +192,21 @@ static class DryTest {
         var s2=read("John-2.look"); var m2=withFace(s2,face);
         Check(!Has(m2,0xCF62E176)&&Has(m2,0xC266C5FA),"slot 2 merged: NPC head replaced");
 
+        uint Category(string name)=>(uint)prof.GetMethod("Joaat",S).Invoke(null,new object[]{name});
+        uint upper=Category("bodies_upper"),lower=Category("bodies_lower");
+        var knownCategory=jl.GetMethod("Known",S);
+        const uint wrongTorso=101,wrongLegs=102,johnTorso=201,johnLegs=202;
+        var campLook=new Appearance{Model=face.Model,Tags=new List<MetaTag>(m4.Tags){
+            new MetaTag{Drawable=wrongTorso},new MetaTag{Drawable=wrongLegs}}};
+        var knownBody=new Appearance{Model=face.Model,Tags=new List<MetaTag>{
+            new MetaTag{Drawable=johnTorso},new MetaTag{Drawable=johnLegs}}};
+        var campCats=m4.Tags.Select(t=>(uint)knownCategory.Invoke(null,new object[]{t.Drawable})).Concat(new[]{upper,lower}).ToArray();
+        var repaired=(Appearance)jl.GetMethod("JohnBody",S).Invoke(null,
+            new object[]{campLook,campCats,face,knownBody,new[]{upper,lower},true});
+        Check(Has(repaired,johnTorso)&&Has(repaired,johnLegs)&&!Has(repaired,wrongTorso)&&!Has(repaired,wrongLegs),
+            "camp reset with John's face already on: replaces Arthur torso and legs");
+        Check(m4.Tags.All(t=>Has(repaired,t.Drawable)),"full body repair keeps selected clothes, face, hair and beard");
+
         foreach(var n in new[]{"John.look","John-3.look","John-5.look"}){
             var s=read(n); Check(same(withFace(s,face),s),n+" already consistent: merge is a no-op");
         }

@@ -1,5 +1,8 @@
 # JohnLook changelog
 
+## 1.6.0 Preview
+- Track the full selected appearance across ped changes, camp setup and teardown, native outfit changes and mounting. Restore John's hair, beard, torso and legs together. Verify the applied pieces after streaming and retry in the saddle when needed.
+
 ## 1.5.16 Preview (not released): 1.5.15 + the graphic menu
 - Merge of jl-stroje (1.5.14 companion body, 1.5.15 empty outfits and horseback repair) and gui-graphic (graphic menu option). Settings lists both new rows: Charles/Sadie in Arthur's clothes and Menu style. The panel shows the story outfits and the foreign-clothes setting like the list. `Gui=List` stays the default.
 

@@ -295,7 +295,7 @@ public sealed class JohnLook : Script {
         Tick+=PadTick;   // checks padMenu: the Settings tab can turn it on
         Tick+=TabTick;
         Tick+=GuiTick;   // 1.5.14 graphic panel: draws and reads the pad only while it is open
-        Log($"JohnLook 1.5.16 preview / gui={(gui?"Graphic":"List")} / menu={menuKey} alt={altMenuKey} pad={(padMenu?padName:"off")} / Ctrl+PageDown or Ctrl+PageUp / Ctrl+F8 capture, Shift+F8 apply, Ctrl+Shift+F8 undo");
+        Log($"JohnLook 1.6.0 preview / gui={(gui?"Graphic":"List")} / menu={menuKey} alt={altMenuKey} pad={(padMenu?padName:"off")} / Ctrl+PageDown or Ctrl+PageUp / Ctrl+F8 capture, Shift+F8 apply, Ctrl+Shift+F8 undo");
         FirstRunStyle();
     }
     // A shipped or user-made Start.face becomes the active hair and beard style once; clothes are never touched here.
@@ -548,9 +548,8 @@ public sealed class JohnLook : Script {
         string v=ReadIni("Presets",model==Profile.John?"John":model.ToString("X8"),null);
         return v!=null?MenuTabs.ParseList(v):model==Profile.John?new HashSet<int>(MenuTabs.JohnEmptyDefault):new HashSet<int>();
     }
-    static readonly uint BodiesUpperCat=Profile.Joaat("bodies_upper"), BodiesLowerCat=Profile.Joaat("bodies_lower");
     // Clothes = pieces that are neither face (Face(): head, hair, beard, eyes, teeth...) nor body skin.
-    static int ClothingPieces(uint[] cats){ int n=0; foreach(uint c in cats) if(!Face(c)&&c!=BodiesUpperCat&&c!=BodiesLowerCat&&c!=0) n++; return n; }
+    static int ClothingPieces(uint[] cats)=>cats.Count(c=>c!=0&&!CompanionPart(c,true));
     void PresetCheckTick(object sender,EventArgs e){
         var pc=presetCheck;
         if(pc.at==0||Environment.TickCount64<pc.at) return;
@@ -871,6 +870,7 @@ public sealed class JohnLook : Script {
             Profile.Save(Path.Combine(Root,$"before-{name}-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+".look"),original);
             try { Apply(ped,target); }
             catch(Exception ex) when(Recoverable(ex)) { try { Apply(ped,original); } catch(Exception f) when(Recoverable(f)) { Log("Companion rollback error "+f); } throw; }
+            ForgetObservedLook();
             Say($"{name}: stroj {s}/3");
             Log($"Companion wear {name} {s} ID={target.Signature():X8}");
         } catch(Exception ex) when(Recoverable(ex)) { Say(ex.GetBaseException().Message); Log("Companion outfit: "+ex.GetBaseException().Message); }
@@ -894,7 +894,8 @@ public sealed class JohnLook : Script {
             if(!PED.GET_META_PED_ASSET_GUIDS(ped,i,&d,&al,&nm,&mt))continue;
             PED.GET_META_PED_ASSET_TINT(ped,i,&pal,&t0,&t1,&t2);
             a.Tags.Add(new MetaTag{Drawable=d,Albedo=al,Normal=nm,Material=mt,Palette=pal,Tint0=(byte)t0,Tint1=(byte)t1,Tint2=(byte)t2});
-            cats.Add(PED._GET_PED_COMPONENT_CATEGORY_BY_INDEX(ped,i));
+            uint known=Known(d);
+            cats.Add(known!=0?known:PED._GET_PED_COMPONENT_CATEGORY_BY_INDEX(ped,i));
         }
         return (a,cats.ToArray());
     }
@@ -1041,7 +1042,7 @@ public sealed class JohnLook : Script {
             TellCoop(ours);
             if(!ours||now-lastAction<2200) return;
             int ped=PLAYER.PLAYER_PED_ID();
-            if(PED.IS_PED_ON_MOUNT(ped)||HUD.IS_PAUSE_MENU_ACTIVE()||Status<bool>("MissionProbe","InMissionScene")||ENTITY.IS_ENTITY_DEAD(ped)) return;
+            if(!CanRepair(ped)||restoreLook!=null) return;
             var (a,cats)=CaptureCats(ped);
             uint sig=a.Signature();
             if(sig==foreignBlocked) return;
@@ -1264,47 +1265,141 @@ public sealed class JohnLook : Script {
         return true;
     }
     bool auto=true, hybridVerify;
-    uint candidate, blocked;
-    int candidatePed, blockPed;
+    static readonly uint PlayerCamp=Profile.Joaat("player_camp"), PlayerWardrobe=Profile.Joaat("player_wardrobe");
+    static bool ScriptRunning(uint script)=>SCRIPTS.GET_NUMBER_OF_THREADS_RUNNING_THE_SCRIPT_WITH_THIS_HASH(script)>0;
+    const BindingFlags CoopPrivate=BindingFlags.Static|BindingFlags.NonPublic;
+    static int CoopOutfit()=>(int)(Mod("SelfLook").GetField("_outfit",CoopPrivate)?.GetValue(null)??0);
+    // Keep Co-op-dependent metadata out of the script's instance fields.
+    sealed class WornLook(Appearance outfit,uint[] categories) {
+        public readonly Appearance Outfit=outfit;
+        public readonly uint[] Categories=categories;
+    }
+    readonly Dictionary<(uint model,int preset),object> wornLooks=new();
+    object sampleLook,restoreLook;
+    int observedPed,observedPreset,restoreAttempts;
+    uint observedModel;
+    uint rejectedLook;
+    bool inCamp,mounted,inWardrobe,resetOutfit,repairOutfit;
+    long restoreUntil;
     long scanAfter;
     string hybridBackup;
+    static bool CanRepair(int p)=>p!=0 && ENTITY.DOES_ENTITY_EXIST(p) && !ENTITY.IS_ENTITY_DEAD(p) &&
+        PLAYER.IS_PLAYER_CONTROL_ON(PLAYER.PLAYER_ID()) && !HUD.IS_PAUSE_MENU_ACTIVE() &&
+        CAM.IS_GAMEPLAY_CAM_RENDERING() && !CAM.IS_SCREEN_FADED_OUT() && !CAM.IS_SCREEN_FADING_OUT() &&
+        RepairState(PED.IS_PED_ON_MOUNT(p),PED.IS_PED_IN_ANY_VEHICLE(p,false),PED.IS_PED_SWIMMING(p),PED.IS_PED_RAGDOLL(p),repairOnHorse) &&
+        !Status<bool>("MissionProbe","InMissionScene") &&
+        (!Status<bool>("Activities","Busy")||Status<bool>("MissionProbe","StoryMission")) && PED.IS_PED_READY_TO_RENDER(p);
     static int SafePed(){
         int p=PLAYER.PLAYER_PED_ID();
-        if(p==0 || !ENTITY.DOES_ENTITY_EXIST(p) || ENTITY.IS_ENTITY_DEAD(p) ||
-           !PLAYER.IS_PLAYER_CONTROL_ON(PLAYER.PLAYER_ID()) || HUD.IS_PAUSE_MENU_ACTIVE() ||
-           !CAM.IS_GAMEPLAY_CAM_RENDERING() || CAM.IS_SCREEN_FADED_OUT() || CAM.IS_SCREEN_FADING_OUT() ||
-           !RepairState(PED.IS_PED_ON_MOUNT(p),PED.IS_PED_IN_ANY_VEHICLE(p,false),PED.IS_PED_SWIMMING(p),PED.IS_PED_RAGDOLL(p),repairOnHorse) ||
-           ENTITY.GET_ENTITY_MODEL(p)!=Profile.John || !Status<bool>("SelfLook","Swapped") ||
-           Status<uint>("SelfLook","RealStoryModel")!=Profile.Arthur ||
-           Status<bool>("MissionProbe","InMissionScene") ||
-           (Status<bool>("Activities","Busy")&&!Status<bool>("MissionProbe","StoryMission")))return 0;
-        return p;
+        return CanRepair(p)&&ENTITY.GET_ENTITY_MODEL(p)==Profile.John&&Status<bool>("SelfLook","Swapped")?p:0;
+    }
+    static Appearance Clothing(Appearance outfit,uint[] cats)=>new Appearance{
+        Model=outfit.Model, Tags=outfit.Tags.Where((tag,i)=>!CompanionPart(cats[i],true)).ToList()
+    };
+    static Appearance JohnBody(Appearance current,uint[] cats,Appearance face,Appearance reference,uint[] refCats,bool restoreSkin){
+        CheckFace(face);
+        var target=new Appearance{Model=Profile.John,Tags=new()};
+        for(int i=0;i<cats.Length;i++)
+            if(!CompanionPart(cats[i],restoreSkin))target.Tags.Add(current.Tags[i]);
+        target.Tags.AddRange(face.Tags);
+        if(restoreSkin)
+            for(int i=0;i<refCats.Length;i++)
+                if(refCats[i]==BodiesUpper||refCats[i]==BodiesLower)target.Tags.Add(reference.Tags[i]);
+        Profile.Check(target);
+        return target;
+    }
+    void ForgetObservedLook(){
+        wornLooks.Remove((observedModel,observedPreset));
+        sampleLook=restoreLook=null;
+        resetOutfit=repairOutfit=false;
+        rejectedLook=0;
     }
     void AutoTick(object sender,EventArgs e){
         long now=Environment.TickCount64;
-        if(!auto || now<scanAfter || verifyAt!=0 || now-lastAction<2200)return;
-        scanAfter=now+500;
+        if(now<scanAfter)return;
+        scanAfter=now+250;
         try{
-            int ped=SafePed();
-            if(ped==0){candidate=0;return;}
-            var a=Capture(ped,false);
-            var sig=Fingerprint(a);
-            if(sig==blocked && ped==blockPed)return;
-            if(candidate!=sig || candidatePed!=ped){candidate=sig;candidatePed=ped;return;}
-            // One stable read per change, with no tag writes while shopping.
-            var cats=Cats(ped,a);
-            uint head=HeadOf(a,cats);
-            blocked=sig;blockPed=ped;
-            if(!ArthurHead(head)&&!AnyJohn(head)){Log($"Auto wait unknown head={head:X8}");return;}
-            var face=ReadOrCaptureNativeFace(ped,a,cats);
-            if(FaceMatches(a,cats,face))return;
-            Log($"Auto facial mismatch head={head:X8} mission={Status<bool>("MissionProbe","StoryMission")}");
-            Fix(ped,a,cats,false);
+            int ped=PLAYER.PLAYER_PED_ID();
+            uint model=ped!=0&&ENTITY.DOES_ENTITY_EXIST(ped)?ENTITY.GET_ENTITY_MODEL(ped):0;
+            bool camp=ScriptRunning(PlayerCamp);
+            bool wardrobe=ScriptRunning(PlayerWardrobe);
+            bool onHorse=model!=0&&PED.IS_PED_ON_MOUNT(ped);
+            bool managed=(model==Profile.John||Profile.CompanionName(model)!=null||Profile.CompanionFor(model)!=0)
+                &&Status<bool>("SelfLook","Swapped");
+            int preset=managed?CoopOutfit():-1;
+            if(ped!=observedPed||model!=observedModel||preset!=observedPreset||camp!=inCamp||onHorse!=mounted||wardrobe!=inWardrobe){
+                resetOutfit|=ped!=observedPed||model!=observedModel||camp!=inCamp;
+                repairOutfit=true;
+                sampleLook=restoreLook=null;
+                rejectedLook=0;
+            }
+            observedPed=ped; observedModel=model; observedPreset=preset; inCamp=camp; mounted=onHorse; inWardrobe=wardrobe;
+            if(!managed||(model==Profile.John&&!auto)||wardrobe||verifyAt!=0||now-lastAction<2200||!CanRepair(ped)){
+                sampleLook=null;
+                return;
+            }
+
+            var (current,cats)=CaptureCats(ped);
+            if(current.Tags.Count!=PED._GET_NUM_COMPONENTS_IN_PED(ped)) return;
+            uint sig=Fingerprint(current);
+            if(restoreLook is Appearance retry){
+                if(now>=restoreUntil){
+                    restoreLook=null;
+                    if(!SameAppearance(current,retry)){
+                        rejectedLook=sig;
+                        Log($"Full look did not settle on ped {ped}");
+                        return;
+                    }
+                    RememberLook((model,preset),new WornLook(current,cats));
+                }else if(!SameAppearance(current,retry)&&restoreAttempts<5){
+                    restoreAttempts++;
+                    scanAfter=now+600;
+                    Apply(ped,retry);
+                }
+                return;
+            }
+            if(sig==rejectedLook)return;
+            var previous=sampleLook as WornLook;
+            var sample=new WornLook(current,cats);
+            sampleLook=sample;
+            if(previous==null||!SameAppearance(previous.Outfit,current))return;
+            var key=(model,preset);
+            var known=wornLooks.TryGetValue(key,out var stored)?(WornLook)stored:null;
+            if((!resetOutfit||known==null)&&(current.Tags.Count<5||ClothingPieces(cats)==0))return;
+            if(!repairOutfit&&known!=null&&SameAppearance(known.Outfit,current)){
+                scanAfter=now+500;
+                return;
+            }
+            bool sameClothes=known!=null&&SameAppearance(Clothing(current,cats),Clothing(known.Outfit,known.Categories));
+            Appearance target=current;
+            if(resetOutfit&&known!=null)target=known.Outfit;
+            else if(model==Profile.John){
+                uint head=HeadOf(current,cats);
+                if(!ArthurHead(head)&&!AnyJohn(head))return;
+                var face=ReadOrCaptureNativeFace(ped,current,cats);
+                bool useSkin=known!=null&&(sameClothes||ArthurHead(head));
+                target=JohnBody(current,cats,face,known?.Outfit??default,known?.Categories,useSkin);
+            }else if(known!=null&&(sameClothes||ArthurHead(HeadOf(current,cats))))target=known.Outfit;
+
+            bool reapply=repairOutfit&&known!=null;
+            resetOutfit=repairOutfit=false;
+            if(!reapply&&SameAppearance(current,target)){
+                Profile.Check(current);
+                RememberLook(key,sample);
+                return;
+            }
+            restoreLook=target;
+            restoreAttempts=1;
+            restoreUntil=now+3200;
+            scanAfter=now+600;
+            Apply(ped,target);
+            Log($"Full look applied: ped={ped}, model={model:X8}, preset={preset+1}, mounted={onHorse}, pieces={target.Tags.Count}");
         }catch(Exception ex) when(Recoverable(ex)){
-            scanAfter=now+4500;candidate=0;
+            scanAfter=now+1500;sampleLook=null;
             Log("Auto wait "+ex.GetBaseException().Message);
         }
     }
+    void RememberLook((uint model,int preset) key,WornLook look)=>wornLooks[key]=look;
     // First-run fallback: a stable PLAYER_THREE with a recognised player-John head can provide its own preset.
     // Preserve user customisation from Motherhood and refuse NPC/Arthur pieces on this player wardrobe.
     static Appearance ReadOrCaptureNativeFace(int ped,Appearance current,uint[] cats) {
@@ -1336,6 +1431,7 @@ public sealed class JohnLook : Script {
             auto=false;Apply(p,original);throw;
         }
         if(undo==null||undoPed!=p){undo=path;undoPed=p;}
+        ForgetObservedLook();
         hybridVerify=true;hybridBackup=path;
         verifyAt=Environment.TickCount64+1400;verifyLook=target;verifySig=Fingerprint(target);verifyPed=p;
         lastAction=Environment.TickCount64;
@@ -1375,12 +1471,13 @@ public sealed class JohnLook : Script {
     void ApplyActiveFace(){
         if(verifyAt!=0){Say("Poczekaj na koniec poprzedniej zmiany");return;}
         int p=RequireJohn(false);var a=Capture(p);
-        blocked=candidate=0;
+        sampleLook=restoreLook=null;
+        rejectedLook=0;
         Fix(p,a,Cats(p,a),true);
     }
     void Special(bool next){
         if(!next){
-            auto=!auto;blocked=candidate=0;
+            auto=!auto;sampleLook=restoreLook=null;rejectedLook=0;
             Say("Auto John "+(auto?"ON":"OFF"));return;
         }
         try{
@@ -1465,7 +1562,8 @@ public sealed class JohnLook : Script {
                 try { Apply(ped,original); Log("Reapplied previous pieces"); } catch(Exception failure) when(Recoverable(failure)) { if(newUndo){undo=backup;undoPed=ped;} Log("Rollback error "+failure); }
                 throw;
             }
-            if(revert){undo=null;blocked=Fingerprint(target);blockPed=ped;}
+            ForgetObservedLook();
+            if(revert)undo=null;
             else if(newUndo){undo=backup;undoPed=ped;}
             hybridVerify=false;
             verifyAt=Environment.TickCount64+1400;
@@ -1494,10 +1592,10 @@ public sealed class JohnLook : Script {
                     }else{
                         // Skip this result to avoid repeatedly applying the same outfit.
                         // A new mission or wardrobe change can still trigger a repair.
-                        blocked=actual;blockPed=verifyPed;candidate=0;
+                        rejectedLook=actual;sampleLook=null;
                         Log("Auto waiting for next change; outfit changed during verification");
                     }
-                }else{blocked=verifySig;blockPed=verifyPed;}
+                }
             } else if(!ok) Say("Roznice w wygladzie. Sprawdz postac i log.");
         } catch(Exception ex) when(Recoverable(ex)) { Log("Verification skipped "+ex); }
     }
