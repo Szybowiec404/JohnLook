@@ -25,12 +25,13 @@ internal static class Profile {
         h+=h<<3;h^=h>>11;h+=h<<15;return h;
     }
     public static void Check(Appearance a) {
-        if((a.Model!=John && CompanionName(a.Model)==null && CompanionFor(a.Model)==0) || a.Tags==null || a.Tags.Count<5 || a.Tags.Count>Appearance.MaxTags)
-            throw new InvalidDataException("Invalid John model or piece count");
+        if(!ManagedModel(a.Model)||a.Tags==null||a.Tags.Count<5||a.Tags.Count>Appearance.MaxTags)
+            throw new InvalidDataException("Unsupported model or piece count");
         int parts=0;
         foreach(var t in a.Tags) if(t.Drawable!=0) parts++;
         if(parts<5) throw new InvalidDataException("Incomplete components");
     }
+    public static bool ManagedModel(uint model)=>model==John||model==Arthur||CompanionName(model)!=null||CompanionFor(model)!=0;
     public static byte[] Encode(Appearance a) {
         Check(a);
         using var stream=new MemoryStream();
@@ -999,8 +1000,7 @@ public sealed class JohnLook : Script {
         companionScanAt=now+1000;
         try{
             int ped=OnlinePed(out uint online);
-            if(ped==0||!File.Exists(ActivePath(online))||PED.IS_PED_ON_MOUNT(ped)||HUD.IS_PAUSE_MENU_ACTIVE()||
-               Status<bool>("MissionProbe","InMissionScene")) return;
+            if(ped==0||!File.Exists(ActivePath(online))||inWardrobe||restoreLook!=null||!CanRepair(ped)) return;
             var sig=Looks(ped);
             if(sig==companionBlocked) return;
             companionBlocked=sig;   // one try per look: a refused merge isn't retried until the outfit changes
@@ -1042,7 +1042,7 @@ public sealed class JohnLook : Script {
             TellCoop(ours);
             if(!ours||now-lastAction<2200) return;
             int ped=PLAYER.PLAYER_PED_ID();
-            if(!CanRepair(ped)||restoreLook!=null) return;
+            if(inWardrobe||!CanRepair(ped)||restoreLook!=null) return;
             var (a,cats)=CaptureCats(ped);
             uint sig=a.Signature();
             if(sig==foreignBlocked) return;
@@ -1121,7 +1121,7 @@ public sealed class JohnLook : Script {
     static string StyleSlotPath(int s)=>Path.Combine(Root,$"Style-{s}.face");
     static void CheckFace(Appearance face){
         Profile.Check(face);
-        if(face.Tags.Count>16 || face.Tags.FindAll(t=>PlayerJohn(t.Drawable)).Count!=1)
+        if(face.Model!=Profile.John||face.Tags.Count>16 || face.Tags.FindAll(t=>PlayerJohn(t.Drawable)).Count!=1)
             throw new InvalidDataException("Bledny wzorzec twarzy");
         foreach(var t in face.Tags) if(!Face(Known(t.Drawable))) throw new InvalidDataException("Wzorzec zawiera ubranie");
     }
@@ -1284,6 +1284,10 @@ public sealed class JohnLook : Script {
     uint rejectedLook;
     bool inCamp,mounted,inWardrobe,resetOutfit,repairOutfit;
     long restoreUntil,nativeOutfitUntil;
+    uint wardrobeModel;
+    int wardrobeRetries;
+    long wardrobeUntil,wardrobeRetryAt;
+    object wardrobeBaseline,wardrobePreview;
     long scanAfter;
     string hybridBackup;
     static bool CanRepair(int p)=>p!=0 && ENTITY.DOES_ENTITY_EXIST(p) && !ENTITY.IS_ENTITY_DEAD(p) &&
@@ -1337,6 +1341,52 @@ public sealed class JohnLook : Script {
             return null;
         }
     }
+    static uint WantedModel(){
+        string value=Status<string>("SettingsTab","AppearAs");
+        return value.Length==0?0:Profile.Joaat(value);
+    }
+    static Appearance CoopStoryLook()=>(Appearance)(Mod("SelfLook").GetField("_ownLook",CoopPrivate)?.GetValue(null)??default(Appearance));
+    static bool RetryWardrobeModel(uint wanted,uint current,uint story,bool scene,int retries)=>
+        wanted!=0&&wanted!=current&&current==story&&!scene&&retries<2;
+    static bool ConfirmWardrobeOutfit(Appearance entry,Appearance preview,Appearance story)=>
+        entry.Model==preview.Model&&!SameAppearance(entry,preview)&&SameAppearance(story,preview);
+    void TrackWardrobe(long now,int ped,uint model,bool open){
+        if(open&&!inWardrobe){
+            uint wanted=WantedModel();
+            wardrobeModel=Profile.ManagedModel(wanted)&&wanted==observedModel&&observedPreset>=0?wanted:0;
+            wardrobeRetries=0;
+            wardrobeRetryAt=now+800;
+            wardrobeBaseline=wardrobeModel==Profile.John?CoopStoryLook():null;
+            wardrobePreview=null;
+        }else if(!open&&inWardrobe){
+            wardrobeRetries=0;
+            wardrobeRetryAt=now+500;
+            wardrobeUntil=now+6000;
+        }
+        if(wardrobeModel==0)return;
+        if((!open&&now>=wardrobeUntil)||WantedModel()!=wardrobeModel){
+            wardrobeModel=0;
+            wardrobeBaseline=wardrobePreview=null;
+            return;
+        }
+        if(model==0||model==wardrobeModel||ENTITY.IS_ENTITY_DEAD(ped)||HUD.IS_PAUSE_MENU_ACTIVE()||
+           CAM.IS_SCREEN_FADING_OUT()||CAM.IS_SCREEN_FADING_IN()||CAM.IS_SCREEN_FADED_OUT())return;
+        uint story=Status<uint>("SelfLook","RealStoryModel");
+        bool scene=Status<bool>("MissionProbe","InMissionScene")||Status<bool>("MissionProbe","StoryMission");
+        if(model==story&&!scene&&wardrobeModel==Profile.John&&PED.IS_PED_READY_TO_RENDER(ped)){
+            var (outfit,cats)=CaptureCats(ped);
+            if(outfit.Tags.Count==PED._GET_NUM_COMPONENTS_IN_PED(ped)&&ClothingPieces(cats)>0)
+                wardrobePreview=new WornLook(outfit,cats);
+        }
+        if(now<wardrobeRetryAt||(!open&&!CanRepair(ped))||!RetryWardrobeModel(wardrobeModel,model,story,scene,wardrobeRetries))return;
+        // Clear Co-op's rapid-reset latch through its normal selector. Keep the configured model and preset.
+        var want=Mod("SelfLook").GetMethod("Want",BindingFlags.Static|BindingFlags.Public);
+        want.Invoke(null,new object[]{0u});
+        want.Invoke(null,new object[]{wardrobeModel});
+        wardrobeRetries++;
+        wardrobeRetryAt=now+1500;
+        Log($"Wardrobe requested selected model {wardrobeModel:X8} again (preview={open})");
+    }
     void AutoTick(object sender,EventArgs e){
         long now=Environment.TickCount64;
         if(now<scanAfter)return;
@@ -1346,10 +1396,10 @@ public sealed class JohnLook : Script {
             uint model=ped!=0&&ENTITY.DOES_ENTITY_EXIST(ped)?ENTITY.GET_ENTITY_MODEL(ped):0;
             bool camp=ScriptRunning(PlayerCamp);
             bool wardrobe=ScriptRunning(PlayerWardrobe);
+            if(wardrobe||inWardrobe||wardrobeModel!=0)TrackWardrobe(now,ped,model,wardrobe);
             bool wheel=PadHeld(OpenWheel);
             bool onHorse=model!=0&&PED.IS_PED_ON_MOUNT(ped);
-            bool managed=(model==Profile.John||Profile.CompanionName(model)!=null||Profile.CompanionFor(model)!=0)
-                &&Status<bool>("SelfLook","Swapped");
+            bool managed=Profile.ManagedModel(model)&&Status<bool>("SelfLook","Swapped");
             int preset=managed?CoopOutfit():-1;
             if(wheel||(inWardrobe&&!wardrobe))nativeOutfitUntil=now+3800;
             if(managed&&model==observedModel&&observedPreset>=0&&preset!=observedPreset)
@@ -1398,12 +1448,24 @@ public sealed class JohnLook : Script {
             sampleLook=sample;
             if(previous==null||!SameAppearance(previous.Outfit,current))return;
             if((!resetOutfit||known==null)&&(current.Tags.Count<5||ClothingPieces(cats)==0))return;
+            WornLook wardrobeClothes=null;
+            if(wardrobeModel==model){
+                if(model==Profile.John&&wardrobePreview is WornLook preview&&wardrobeBaseline is Appearance beforeWardrobe&&
+                   ConfirmWardrobeOutfit(beforeWardrobe,preview.Outfit,CoopStoryLook()))
+                    wardrobeClothes=preview;
+                wardrobePreview=null;
+            }
             if(!repairOutfit&&selectedLook!=key&&known!=null&&SameAppearance(known.Outfit,current)){
                 scanAfter=now+500;
                 return;
             }
             Appearance target=current;
-            if(resetOutfit&&known!=null&&!nativeSelection)target=known.Outfit;
+            if(wardrobeClothes!=null){
+                var body=known?.Categories!=null?known:sample;
+                var face=ReadOrCaptureNativeFace(ped,current,cats);
+                target=JohnBody(wardrobeClothes.Outfit,wardrobeClothes.Categories,face,body.Outfit,body.Categories,true);
+                nativeSelection=true;
+            }else if(resetOutfit&&known!=null&&!nativeSelection)target=known.Outfit;
             else if(model==Profile.John){
                 uint head=HeadOf(current,cats);
                 if(!ArthurHead(head)&&!AnyJohn(head))return;

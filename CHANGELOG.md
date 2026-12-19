@@ -3,6 +3,7 @@
 ## 1.6.0 Preview
 - Track the full selected appearance across ped changes, camp setup and teardown, native outfit changes and mounting. Restore John's hair, beard, torso and legs together. Verify the applied pieces after streaming and retry in the saddle when needed.
 - Remember the verified outfit for each model and Co-op preset in local JohnLook data. An outfit selected through the horse wheel, wardrobe or JohnLook's slots can be restored after restarting.
+- Detect the story wardrobe and ask Co-op to restore the chosen character after a model reset. Preserve a companion's chosen outfit. For John, carry over confirmed story clothing with John's full body.
 
 ## 1.5.16 Preview (not released): 1.5.15 + the graphic menu
 - Merge of jl-stroje (1.5.14 companion body, 1.5.15 empty outfits and horseback repair) and gui-graphic (graphic menu option). Settings lists both new rows: Charles/Sadie in Arthur's clothes and Menu style. The panel shows the story outfits and the foreign-clothes setting like the list. `Gui=List` stays the default.

@@ -206,6 +206,18 @@ static class DryTest {
         Check(Has(repaired,johnTorso)&&Has(repaired,johnLegs)&&!Has(repaired,wrongTorso)&&!Has(repaired,wrongLegs),
             "camp reset with John's face already on: replaces Arthur torso and legs");
         Check(m4.Tags.All(t=>Has(repaired,t.Drawable)),"full body repair keeps selected clothes, face, hair and beard");
+        const uint arthur=0x0D7114C9;
+        bool RetryModel(uint w,uint m,bool scene,int retries)=>(bool)jl.GetMethod("RetryWardrobeModel",S)
+            .Invoke(null,new object[]{w,m,arthur,scene,retries});
+        Check(RetryModel(m4.Model,arthur,false,0)&&RetryModel(Category("cs_charlessmith"),arthur,false,0),
+            "wardrobe can request John or Charles again after the engine returned to Arthur");
+        Check(!RetryModel(m4.Model,m4.Model,false,0)&&!RetryModel(0,arthur,false,0)&&
+            !RetryModel(m4.Model,arthur,true,0)&&!RetryModel(m4.Model,arthur,false,2),
+            "wardrobe does not repeat an accepted model, undo an explicit choice, interrupt a scene or retry indefinitely");
+        bool ConfirmOutfit(Appearance entry,Appearance preview,Appearance story)=>(bool)jl.GetMethod("ConfirmWardrobeOutfit",S)
+            .Invoke(null,new object[]{entry,preview,story});
+        Check(ConfirmOutfit(s4,m4,m4)&&!ConfirmOutfit(s4,m4,s4)&&!ConfirmOutfit(s4,s4,s4),
+            "wardrobe keeps a changed outfit only when Co-op also captured it replacing the story model");
 
         foreach(var n in new[]{"John.look","John-3.look","John-5.look"}){
             var s=read(n); Check(same(withFace(s,face),s),n+" already consistent: merge is a no-op");
