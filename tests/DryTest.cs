@@ -492,6 +492,9 @@ static class DryTest {
               "health after a model change: the old value, never above the new ped's maximum");
         // Jack (~14), PM 20 XII: player_jack, scale 0.96 for that model only, native outfit variants, never John's head.
         uint jack=(uint)jl.Assembly.GetType("Piec.Profile").GetField("OlderJack").GetValue(null);
+        bool JohnWalk(uint model)=>(bool)jl.GetMethod("UsesJohnWalk",S).Invoke(null,new object[]{model});
+        Check(JohnWalk(0x00B69710u)&&JohnWalk(jack)&&!JohnWalk(0x0D7114C9u)&&!JohnWalk(0x155E51DBu),
+              "John and older Jack get John's walk and other playables keep their own");
         bool JackScale(uint m)=>(bool)jl.GetMethod("JackScaleCandidate",S).Invoke(null,new object[]{m,true,true});
         Check(jack==(uint)jl.Assembly.GetType("Piec.Profile").GetMethod("Joaat").Invoke(null,new object[]{"player_jack"})&&
               (float)jl.GetField("OlderJackScale",S).GetValue(null)==0.96f&&JackScale(jack)&&!JackScale(0x00B69710u),

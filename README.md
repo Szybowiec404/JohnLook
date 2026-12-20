@@ -44,12 +44,11 @@ JohnLook is licensed under GPL-3.0-only. See [LICENSE](LICENSE). RDR2 Co-op is d
 
 ### Optional locomotion test
 
-Add the following to the local JohnLook.ini to request separate motion types for the two story player models.
+Add the following to the local JohnLook.ini to request John's motion type for playable John and the older Jack model. Other models use their default walk.
 
 ```ini
 [Walk]
 Enabled=Yes
-Arthur=arthur_healthy
 John=cowboy_e
 ```
 

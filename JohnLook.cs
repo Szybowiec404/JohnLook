@@ -957,7 +957,7 @@ public sealed class JohnLook : Script {
     // The local animation assets still determine what each archetype actually looks like.
     static readonly bool PerCharacterWalkEnabled=ReadIni("Walk","Enabled","No").Equals("Yes",StringComparison.OrdinalIgnoreCase);
     static readonly string JohnArchetype=ReadIni("Walk","John","cowboy_e");
-    static readonly string ArthurArchetype=ReadIni("Walk","Arthur",PartnerWalk.ArthurDefault);
+    internal static bool UsesJohnWalk(uint model)=>model==Profile.John||model==Profile.OlderJack;
     int walkPed;
     string walkWanted;
     long walkCheckAt, walkDeadline;
@@ -973,7 +973,7 @@ public sealed class JohnLook : Script {
             int ped=PLAYER.PLAYER_PED_ID();
             if(ped==0||!CanRepair(ped)||!PED.IS_PED_ON_FOOT(ped)) return;
             uint model=ENTITY.GET_ENTITY_MODEL(ped);
-            string wanted=PartnerWalk.For(model,ArthurArchetype,JohnArchetype,"");
+            string wanted=UsesJohnWalk(model)&&!string.IsNullOrWhiteSpace(JohnArchetype)?JohnArchetype.Trim():null;
             if(ped!=walkPed||wanted!=walkWanted)
             {
                 if(walkApplied&&ped==walkPed)
