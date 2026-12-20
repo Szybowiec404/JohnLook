@@ -1,5 +1,15 @@
 # JohnLook changelog
 
+## 1.6.3 Preview (fixes from the 20 XII solo test)
+- Menu: the menu key closes JohnLook's own list when it is already open (20 XII: every later press said "another Co-op menu was open"). Another Co-op list is named in the log and on screen; if the same list is still open 15 s after it was first seen, the next menu key closes it (`PickList.Close`) and opens JohnLook. A closed list is forgotten at once, so a stale reference cannot block the next menu.
+- Controller: new `JohnLook.ini` files use `PadMenu=RBDown` (RB+D-pad down), because D-pad down alone also opens the game's radar menu and slowed the game. An existing `DpadDown` is kept, with a hint in the log; a missing `PadMenu` line uses RB+D-pad down.
+- Saddlebag outfits on John: the game puts Arthur's outfit with Arthur's head and body on PLAYER_THREE (Co-op still sees John, so John's voice stays on). Arthur's head on John after a stable change, outside the wardrobe and story missions, now counts as an outfit selection: John's face, hair, beard and body go back under the new clothes and the result is saved as the last outfit.
+- Appear as lost: when the game makes us the story character while Co-op Appear as names another model, JohnLook waits 3 s for Co-op and then asks it again (Want 0, then the model), up to 3 times until it stays on for 30 s. The whole look follows on the new ped.
+- Last outfit: saved with its piece categories (`Last-*.look.cats`), so John's own body can go back under game clothes after a restart. Loading, missing and saving are logged.
+- Arthur after coming back from another character: 2.5 s later his face and beard pieces are logged, and Co-op's kept Arthur look is put on once more if pieces of it are missing (3e: shaved, 3g: a hole in the beard).
+- Logging: every ped, model, preset, camp, mount and wardrobe change; native outfit hash changes; why the automatic repair waits (pause, control off, mission scene, activity, partial read, ...); outfit selections; every `.look`/`.face` write.
+- Jack (~14), as the PM asked: `player_jack` only, scale 0.96 for that model only (JohnLook never touches John's scale), outfits are the ped's own variants, no John face logic on him. Covered by the dry test.
+
 ## 1.6.2 Preview
 - Optional Jack (~14) appearance through the separately installed `player_jack` addon ped. Keep the chosen native preset and apply scale 0.96 on the player and on Co-op copies that use this model. RDR1 speech is provided by the separately installed JackVoice support for `player_jack`.
 
