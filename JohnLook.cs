@@ -1009,6 +1009,8 @@ public sealed class JohnLook : Script {
     }
 
     int previousMax;
+    int storyDeadEyeLevel=-1;
+    bool storyDeadEyeTagging;
     float previousStamina;
     readonly float[] goldCore=new float[3], goldBar=new float[3];
     readonly int[] baseRank=new int[3], bonusRank=new int[3];
@@ -1096,6 +1098,16 @@ public sealed class JohnLook : Script {
         try{
             int player=PLAYER.PLAYER_ID(), ped=PLAYER.PLAYER_PED_ID();
             if(ped==0||!ENTITY.DOES_ENTITY_EXIST(ped)||ENTITY.IS_ENTITY_DEAD(ped)){ abilityPed=0; abilityRestoreAt=0; switchUntil=0; capturedAt=0; carryStats=false; savedHealth=-1; savedDeadEye=-1; Array.Fill(savedCores,-1); return; }   // death: the game's own respawn
+            uint abilityModel=ENTITY.GET_ENTITY_MODEL(ped);
+            if(abilityRestoreAt==0&&(abilityPed==0||abilityPed==ped)&&(abilityModel==Profile.Arthur||abilityModel==Profile.John))
+            {
+                int level=PLAYER._GET_DEADEYE_ABILITY_LEVEL(player);
+                if(level>=0&&level<=5)
+                {
+                    storyDeadEyeLevel=level;
+                    storyDeadEyeTagging=PLAYER._GET_IS_DEADEYE_TAGGING_ENABLED(player);
+                }
+            }
             if(abilityPed!=0&&ped!=abilityPed){
                 carryStats=now<=switchUntil&&switchUntil!=0;
                 abilityRestoreAt=now+1000; abilityRestores=0;
@@ -1117,7 +1129,18 @@ public sealed class JohnLook : Script {
                     if(savedDeadEye>have+0.5f) PLAYER._SPECIAL_ABILITY_RESTORE_BY_AMOUNT(player,savedDeadEye-have,0,0,1);
                     else if(carryStats&&savedDeadEye>=0&&have>savedDeadEye+0.5f) PLAYER._SPECIAL_ABILITY_DRAIN_BY_AMOUNT(player,have-savedDeadEye,0);
                 }
-                if(!coopOff) PLAYER._SPECIAL_ABILITY_SET_DISABLED(player,false);
+                if(!coopOff)
+                {
+                    PLAYER._SPECIAL_ABILITY_SET_DISABLED(player,false);
+                    if(abilityModel==Profile.OlderJack&&storyDeadEyeLevel>0)
+                    {
+                        if(PLAYER._GET_DEADEYE_ABILITY_LEVEL(player)!=storyDeadEyeLevel)
+                            PLAYER._SET_DEADEYE_ABILITY_LEVEL(player,storyDeadEyeLevel);
+                        if(PLAYER._GET_IS_DEADEYE_TAGGING_ENABLED(player)!=storyDeadEyeTagging)
+                            PLAYER._SET_DEADEYE_TAGGING_ENABLED(player,storyDeadEyeTagging);
+                        if(first) Log($"Jack Dead Eye: applied story level {storyDeadEyeLevel}, marking {storyDeadEyeTagging}");
+                    }
+                }
                 PLAYER._ENABLE_EAGLEEYE(player,true);
                 PLAYER._SECONDARY_SPECIAL_ABILITY_SET_DISABLED(player,false);
                 Log($"Abilities after the model change ({(first?"put back":"checked again")}): {AbilityLine(player,ped)}{(coopOff?"; Dead Eye left off: Co-op's slow-motion rule":"; Dead Eye and Eagle Eye switched on")}");
