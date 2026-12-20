@@ -446,6 +446,15 @@ static class DryTest {
         var newJohn=new Appearance{Model=skinned.Model,Tags=skinned.Tags.Concat(new[]{T(0xB1C7BF91u)}).ToList()};
         Check(BadMigration(skinned,oldJohn)&&!BadMigration(newJohn,oldJohn),
               "skip the incomplete migration but accept a later saddlebag outfit using the same body meshes");
+        float Gold(float seconds,long elapsed)=>(float)jl.GetMethod("RemainingGold",S).Invoke(null,new object[]{seconds,elapsed});
+        float Delta(float old,float cur,float max)=>(float)jl.GetMethod("BarDelta",S).Invoke(null,new object[]{old,cur,max});
+        Check(Gold(45,1500)==43.5f&&Gold(1,1500)==0&&Gold(float.NaN,0)==0,"gold time follows the player without renewing an expired bonus");
+        Check(Delta(30,60,100)==-30&&Delta(98,20,90)==70&&Delta(-1,40,90)==0&&Delta(20,20,90)==0,"stamina restores by the signed difference with a cap");
+        const string known="Last-00B69710-0.look";
+        if(File.Exists(Path.Combine(data,known+".before-166"))&&File.Exists(Path.Combine(data,known))){
+            var actual=read2(data,known);
+            if(actual.Tags.Count==25)Check(!BadMigration(actual,read2(data,known+".before-166")),"Valentine: accept the actual 25-piece saddlebag profile after restart");
+        }
         int Health(int s,int max,int now)=>(int)jl.GetMethod("RestoredHealth",S).Invoke(null,new object[]{s,max,now});
         Check(Health(150,200,100)==150&&Health(300,200,100)==200&&Health(-1,200,100)==100&&Health(150,0,100)==150,
               "health after a model change: the old value, never above the new ped's maximum");

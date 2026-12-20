@@ -763,6 +763,7 @@ public sealed class JohnLook : Script {
             // Arthur's saddlebag clothes were on): it puts the character and its own outfit back.
             if(value!=""&&WantedModel()==hash){ RepairCharacter(hash); return; }
             bool enteringOlderJack=hash==Profile.OlderJack&&WantedModel()!=hash;
+            try{ CaptureSwitch(hash); }catch(Exception err) when(Recoverable(err)){ switchUntil=0; Log("Snapshot unavailable: "+err.Message); }
             CoopSave(null,null,value);
             if(enteringOlderJack&&WantedModel()==hash){
                 savedJackPreset=ParseJackPreset(ReadIni("Jack","Preset",(MenuTabs.JackTeenPreset+1).ToString(CultureInfo.InvariantCulture)));
@@ -935,6 +936,66 @@ public sealed class JohnLook : Script {
     // with SET_PLAYER_MODEL, a new player ped. JohnLook keeps the last values of the old ped and, 1 s after the change, puts
     // them back on the new one, switches Dead Eye (unless Co-op's slow-motion rule has it off) and Eagle Eye on, and checks
     // twice more (+2.5 s, +4 s: game scripts can switch them off after the swap). Logged each time.
+    // Full bars and fortification belong to the same inventory across explicit Play As requests.
+    // Never use a previous life or an unrelated story transition as a source of bonuses.
+    int previousMax;
+    float previousStamina;
+    readonly float[] goldCore=new float[3], goldBar=new float[3];
+    readonly int[] baseRank=new int[3], bonusRank=new int[3];
+    long capturedAt, switchUntil;
+    uint switchTo;
+    bool carryStats;
+    internal static float RemainingGold(float seconds,long elapsedMs)=>
+        float.IsFinite(seconds)&&seconds>0&&elapsedMs>=0?Math.Max(0f,seconds-elapsedMs/1000f):0f;
+    internal static float BarDelta(float saved,float current,float maximum)=>
+        float.IsFinite(saved)&&float.IsFinite(current)&&float.IsFinite(maximum)&&saved>=0&&current>=0&&maximum>0
+        ?Math.Clamp(Math.Min(saved,maximum)-current,-1000f,1000f):0;
+    void CaptureSwitch(uint target){
+        int ped=PLAYER.PLAYER_PED_ID();
+        switchUntil=0;
+        if(ped==0||!ENTITY.DOES_ENTITY_EXIST(ped)||ENTITY.IS_ENTITY_DEAD(ped)||!PED.IS_PED_HUMAN(ped)) return;
+        // A second selection while a swap is settling retains the original snapshot.
+        long now=Environment.TickCount64;
+        if(abilityRestoreAt==0||abilityRestores>0||!carryStats||now-capturedAt>5000){
+            savedHealth=ENTITY.GET_ENTITY_HEALTH(ped);
+            previousMax=ENTITY.GET_ENTITY_MAX_HEALTH(ped,false);
+            previousStamina=PED._GET_PED_STAMINA(ped);
+            savedDeadEye=PLAYER._SPECIAL_ABILITY_GET_AMOUNT_CACHED(PLAYER.PLAYER_ID());
+            for(int i=0;i<3;i++){
+                savedCores[i]=ATTRIBUTE._GET_ATTRIBUTE_CORE_VALUE(ped,i);
+                baseRank[i]=ATTRIBUTE.GET_ATTRIBUTE_BASE_RANK(ped,i);
+                bonusRank[i]=ATTRIBUTE.GET_ATTRIBUTE_BONUS_RANK(ped,i);
+                goldCore[i]=ATTRIBUTE._IS_ATTRIBUTE_CORE_OVERPOWERED(ped,i)?ATTRIBUTE._GET_ATTRIBUTE_CORE_OVERPOWER_SECONDS_LEFT(ped,i):0;
+                goldBar[i]=ATTRIBUTE._IS_ATTRIBUTE_OVERPOWERED(ped,i)?ATTRIBUTE._GET_ATTRIBUTE_OVERPOWER_SECONDS_LEFT(ped,i):0;
+            }
+            capturedAt=now;
+        }
+        abilityPed=ped; switchTo=target; switchUntil=now+8000;
+        Log($"Play as snapshot {target:X8}: {AbilityLine(PLAYER.PLAYER_ID(),ped)}");
+    }
+    void RestoreCapacity(int ped){
+        for(int i=0;i<3;i++){
+            // Copy only an earned rank lost in the model reset. Never grant XP or drop a higher rank.
+            if(baseRank[i]>0&&baseRank[i]<=10&&baseRank[i]>ATTRIBUTE.GET_ATTRIBUTE_BASE_RANK(ped,i))
+                ATTRIBUTE.SET_ATTRIBUTE_BASE_RANK(ped,i,baseRank[i]);
+            if(bonusRank[i]>0&&bonusRank[i]<=2&&bonusRank[i]>ATTRIBUTE.GET_ATTRIBUTE_BONUS_RANK(ped,i))
+                ATTRIBUTE.SET_ATTRIBUTE_BONUS_RANK(ped,i,bonusRank[i]);
+        }
+        if(previousMax>=savedHealth&&previousMax>ENTITY.GET_ENTITY_MAX_HEALTH(ped,false)&&previousMax<=1000)
+            ENTITY.SET_ENTITY_MAX_HEALTH(ped,previousMax);
+    }
+    void RestoreExtras(int ped,long now){
+        float delta=BarDelta(previousStamina,PED._GET_PED_STAMINA(ped),PED._GET_PED_MAX_STAMINA(ped));
+        if(Math.Abs(delta)>0.1f) PED._CHANGE_PED_STAMINA(ped,delta);
+        for(int i=0;i<3;i++){
+            float core=RemainingGold(goldCore[i],now-capturedAt),bar=RemainingGold(goldBar[i],now-capturedAt);
+            if(core>0&&!ATTRIBUTE._IS_ATTRIBUTE_CORE_OVERPOWERED(ped,i)) ATTRIBUTE._ENABLE_ATTRIBUTE_CORE_OVERPOWER(ped,i,core,false);
+            if(bar>0&&!ATTRIBUTE._IS_ATTRIBUTE_OVERPOWERED(ped,i)) ATTRIBUTE.ENABLE_ATTRIBUTE_OVERPOWER(ped,i,bar,false);
+        }
+    }
+    static string BonusLine(int ped)=>string.Join(", ",Enumerable.Range(0,3).Select(i=>
+        $"{i}:rank {ATTRIBUTE.GET_ATTRIBUTE_BASE_RANK(ped,i)}+{ATTRIBUTE.GET_ATTRIBUTE_BONUS_RANK(ped,i)} gold core/ring {ATTRIBUTE._GET_ATTRIBUTE_CORE_OVERPOWER_SECONDS_LEFT(ped,i):0.0}/{ATTRIBUTE._GET_ATTRIBUTE_OVERPOWER_SECONDS_LEFT(ped,i):0.0}"));
+
     int abilityPed, abilityRestores, savedHealth=-1;
     long abilityAt, abilityRestoreAt;
     readonly int[] savedCores={-1,-1,-1};   // 0 health, 1 stamina, 2 Dead Eye
@@ -943,15 +1004,16 @@ public sealed class JohnLook : Script {
     internal static int RestoredHealth(int saved,int max,int now)=>saved<=0?now:max>0?Math.Min(saved,max):saved;
     static string AbilityLine(int player,int ped)=>
         $"health {ENTITY.GET_ENTITY_HEALTH(ped)}/{ENTITY.GET_ENTITY_MAX_HEALTH(ped,false)}, cores {ATTRIBUTE._GET_ATTRIBUTE_CORE_VALUE(ped,0)}/{ATTRIBUTE._GET_ATTRIBUTE_CORE_VALUE(ped,1)}/{ATTRIBUTE._GET_ATTRIBUTE_CORE_VALUE(ped,2)}, "+
-        $"Dead Eye {PLAYER._SPECIAL_ABILITY_GET_AMOUNT_CACHED(player).ToString("0.#",CultureInfo.InvariantCulture)} (active {PLAYER._IS_SPECIAL_ABILITY_ACTIVE(player)}), Eagle Eye enabled {PLAYER._IS_SECONDARY_SPECIAL_ABILITY_ENABLED(player)}";
+        $"Dead Eye {PLAYER._SPECIAL_ABILITY_GET_AMOUNT_CACHED(player).ToString("0.#",CultureInfo.InvariantCulture)} (active {PLAYER._IS_SPECIAL_ABILITY_ACTIVE(player)}), Eagle Eye enabled {PLAYER._IS_SECONDARY_SPECIAL_ABILITY_ENABLED(player)}, stamina {PED._GET_PED_STAMINA(ped):0.#}/{PED._GET_PED_MAX_STAMINA(ped):0.#}, {BonusLine(ped)}";
     void AbilityTick(object sender,EventArgs e){
         long now=Environment.TickCount64;
         if(now<abilityAt)return;
         abilityAt=now+250;
         try{
             int player=PLAYER.PLAYER_ID(), ped=PLAYER.PLAYER_PED_ID();
-            if(ped==0||!ENTITY.DOES_ENTITY_EXIST(ped)||ENTITY.IS_ENTITY_DEAD(ped)){ abilityPed=0; abilityRestoreAt=0; return; }   // death: the game's own respawn
+            if(ped==0||!ENTITY.DOES_ENTITY_EXIST(ped)||ENTITY.IS_ENTITY_DEAD(ped)){ abilityPed=0; abilityRestoreAt=0; switchUntil=0; carryStats=false; return; }   // death: the game's own respawn
             if(abilityPed!=0&&ped!=abilityPed){
+                carryStats=now<=switchUntil&&switchUntil!=0;
                 abilityRestoreAt=now+1000; abilityRestores=0;
                 Log($"Abilities before the model change (ped {abilityPed} -> {ped}): health {savedHealth}, cores {savedCores[0]}/{savedCores[1]}/{savedCores[2]}, Dead Eye {savedDeadEye.ToString("0.#",CultureInfo.InvariantCulture)}");
             }
@@ -960,11 +1022,15 @@ public sealed class JohnLook : Script {
                 if(now<abilityRestoreAt||!PED.IS_PED_READY_TO_RENDER(ped))return;
                 bool first=abilityRestores==0, coopOff=CoopDeadEyeOff();
                 if(first){
+                    carryStats=carryStats&&now-capturedAt<10000&&ENTITY.GET_ENTITY_MODEL(ped)==switchTo;
+                    if(carryStats){ switchUntil=0; RestoreCapacity(ped); }
                     int h=RestoredHealth(savedHealth,ENTITY.GET_ENTITY_MAX_HEALTH(ped,false),ENTITY.GET_ENTITY_HEALTH(ped));
                     if(h!=ENTITY.GET_ENTITY_HEALTH(ped))ENTITY.SET_ENTITY_HEALTH(ped,h,0);
                     for(int i=0;i<3;i++) if(savedCores[i]>=0) ATTRIBUTE._SET_ATTRIBUTE_CORE_VALUE(ped,i,savedCores[i]);
+                    if(carryStats) RestoreExtras(ped,now);
                     float have=PLAYER._SPECIAL_ABILITY_GET_AMOUNT_CACHED(player);
                     if(savedDeadEye>have+0.5f) PLAYER._SPECIAL_ABILITY_RESTORE_BY_AMOUNT(player,savedDeadEye-have,0,0,1);
+                    else if(carryStats&&savedDeadEye>=0&&have>savedDeadEye+0.5f) PLAYER._SPECIAL_ABILITY_DRAIN_BY_AMOUNT(player,have-savedDeadEye,0);
                 }
                 if(!coopOff) PLAYER._SPECIAL_ABILITY_SET_DISABLED(player,false);
                 PLAYER._ENABLE_EAGLEEYE(player,true);
@@ -974,6 +1040,7 @@ public sealed class JohnLook : Script {
                 abilityRestoreAt=abilityRestores<3?now+1500:0;
                 return;
             }
+            if(now<=switchUntil)return;
             savedHealth=ENTITY.GET_ENTITY_HEALTH(ped);
             for(int i=0;i<3;i++) savedCores[i]=ATTRIBUTE._GET_ATTRIBUTE_CORE_VALUE(ped,i);
             savedDeadEye=PLAYER._SPECIAL_ABILITY_GET_AMOUNT_CACHED(player);
