@@ -41,3 +41,16 @@ powershell -NoProfile -File .\Build.ps1 -CoopDirectory 'D:\RDR2Coop'
 ```
 
 JohnLook is licensed under GPL-3.0-only. See [LICENSE](LICENSE). RDR2 Co-op is developed by BigCheeseThe3st and contributors. Install its libraries separately from the upstream release.
+
+### Optional locomotion test
+
+Add the following to the local JohnLook.ini to request separate motion types for the two story player models.
+
+```ini
+[Walk]
+Enabled=Yes
+Arthur=arthur_healthy
+John=cowboy_e
+```
+
+The option is off by default. JohnLook requests these types from the game and only applies a type after the game reports its asset loaded. It does not supply JMAO assets. The RDR1 walk requires the corresponding assets from an independently installed JMAO profile. Check the Walk lines in JohnLook.log and compare both characters in the same game. Weapon, holster and remote-player animations are outside this option.
