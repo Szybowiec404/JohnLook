@@ -415,6 +415,31 @@ static class DryTest {
         bool Held(int b,int m)=>(bool)jl.GetMethod("PadComboHeld",S).Invoke(null,new object[]{(ushort)b,(ushort)m});
         Check(Held(0x0202,0x0202)&&Held(0x1203,0x0202)&&!Held(0x0200,0x0202)&&!Held(0x0002,0x0202)&&Held(0x0002,0x0002)&&!Held(0xFFFF,0),
               "XInput pad: RB+D-pad down needs both, D-pad down alone, off never");
+        // 1.6.6 (20 XII 02:10): John's body by skin and mesh, never by the native's random categories; John's skin on the look's
+        // own body meshes, a missing body always added; health put back after a model change.
+        MetaTag Tx(uint d,uint a,uint n,uint m)=>new MetaTag{Drawable=d,Albedo=a,Normal=n,Material=m};
+        uint BodyCatOf(MetaTag t)=>(uint)jl.GetMethod("BodyCat",S).Invoke(null,new object[]{t});
+        var arthurUp=Tx(0xAF8D1F43u,0x4376B868u,0x07F772D2u,0x746C2134u); var arthurLow=Tx(0x36B423EDu,0xDC8C527Au,0x1DA1657Fu,0x53C49D87u);
+        var johnUp=Tx(0x74D9389Eu,0x79F4BBEEu,0x1759A86Du,0x1F8E36F2u); var coat=Tx(0x44197C77u,0x5E009914u,0x28F2648Cu,0xE3D10DABu);
+        Check(BodyCatOf(arthurUp)==Up&&BodyCatOf(johnUp)==Up&&BodyCatOf(arthurLow)==Low&&BodyCatOf(coat)==0,
+              "body pieces told by skin and mesh (02:12 logs): Arthur's and John's upper, the player lower; a garment is no body");
+        Appearance Skin(Appearance a,out string what){ var args=new object[]{a,null,null,null}; var r=(Appearance)jl.GetMethod("JohnSkin",S).Invoke(null,args); what=(string)args[3]; return r; }
+        var saddle=new Appearance{Model=0x00B69710u,Tags=new List<MetaTag>{T(0xC266C5FAu),coat,arthurUp,arthurLow,T(0x51u),T(0x52u)}};
+        var skinned=Skin(saddle,out string w1);
+        var sUp=skinned.Tags.Single(t=>t.Drawable==0xAF8D1F43u);
+        Check(skinned.Tags.Count==6&&sUp.Albedo==0x79F4BBEEu&&sUp.Normal==0x1759A86Du&&skinned.Tags.Any(t=>t.Drawable==0x36B423EDu)&&skinned.Tags.Any(t=>t.Drawable==0x44197C77u)&&w1!=null,
+              "saddlebag look on John: the coat's own body mesh stays and gets John's skin; garments and the lower body stay");
+        var bare=new Appearance{Model=0x00B69710u,Tags=new List<MetaTag>{T(0xC266C5FAu),coat,T(0x51u),T(0x52u),T(0x53u)}};
+        var filled=Skin(bare,out string w2);
+        Check(filled.Tags.Count==7&&filled.Tags.Count(t=>BodyCatOf(t)==Up)==1&&filled.Tags.Count(t=>BodyCatOf(t)==Low)==1&&w2.Contains("added"),
+              "a saved look without a body (Last-00B69710, 19 pieces) always gets an upper and a lower body");
+        var again2=Skin(filled,out string w3);
+        Check(again2.Tags.Count==7&&w3==null,"John's skin twice changes nothing");
+        var jcats=(uint[])jl.GetMethod("JohnCats",S).Invoke(null,new object[]{saddle});
+        Check(jcats[1]==0&&jcats[2]==Up&&jcats[3]==Low&&jcats[4]==0,"John's categories: an unknown garment is never a face part (02:12: the coat was taken as a head)");
+        int Health(int s,int max,int now)=>(int)jl.GetMethod("RestoredHealth",S).Invoke(null,new object[]{s,max,now});
+        Check(Health(150,200,100)==150&&Health(300,200,100)==200&&Health(-1,200,100)==100&&Health(150,0,100)==150,
+              "health after a model change: the old value, never above the new ped's maximum");
         // Jack (~14), PM 20 XII: player_jack, scale 0.96 for that model only, native outfit variants, never John's head.
         uint jack=(uint)jl.Assembly.GetType("Piec.Profile").GetField("OlderJack").GetValue(null);
         bool JackScale(uint m)=>(bool)jl.GetMethod("JackScaleCandidate",S).Invoke(null,new object[]{m,true,true});

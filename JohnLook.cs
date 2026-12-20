@@ -364,6 +364,7 @@ internal sealed class CoopContract {
         Field("SelfLook","_outfit",typeof(int));
         Field("SelfLook","_ownLook",typeof(Appearance));
         Field("Peds","Ours",typeof(HashSet<int>),false);
+        Field("SlowMo","_deadEyeOff",typeof(bool),false);   // 1.6.6: Co-op switched Dead Eye off on purpose (slow motion rule)
         Method("SelfLook","Want",typeof(void),true,typeof(uint));
         Method("SelfLook","Redress",typeof(void),true);
         Method("Looks","Capture",typeof(Appearance),true,typeof(int));
@@ -448,6 +449,7 @@ public sealed class JohnLook : Script {
         Tick+=ForeignTick;
         Tick+=WeaponTick;          // 1.6.5
         Tick+=CompanionScaleTick;  // 1.6.5
+        Tick+=AbilityTick;         // 1.6.6
         Tick+=PresetCheckTick;
         repairOnHorse=!ReadIni("Repair","OnHorse","Yes").StartsWith("n",StringComparison.OrdinalIgnoreCase);
         foreignMode=ReadIni("Companion","Foreign","Online");
@@ -455,7 +457,7 @@ public sealed class JohnLook : Script {
         Tick+=TabTick;
         Tick+=GuiTick;   // 1.5.14 graphic panel: draws and reads the pad only while it is open
         Profile.Trace=Log;
-        Log($"JohnLook 1.6.5 preview / gui={(gui?"Graphic":"List")} / menu={menuKey} alt={altMenuKey} pad={(padMenu?padName:"off")} / Ctrl+PageDown or Ctrl+PageUp / Ctrl+F8 capture, Shift+F8 apply, Ctrl+Shift+F8 undo");
+        Log($"JohnLook 1.6.6 preview / gui={(gui?"Graphic":"List")} / menu={menuKey} alt={altMenuKey} pad={(padMenu?padName:"off")} / Ctrl+PageDown or Ctrl+PageUp / Ctrl+F8 capture, Shift+F8 apply, Ctrl+Shift+F8 undo");
         CheckCoopContract(Environment.TickCount64);
         try { Profile.TrimLegacyBackups(Root); }
         catch(Exception ex) when(Recoverable(ex)){ Log("Backup cleanup: "+ex.GetBaseException().Message); }
@@ -926,6 +928,56 @@ public sealed class JohnLook : Script {
             }
             thrownPed=ped;
         }catch(Exception ex) when(Recoverable(ex)){ thrownAt=now+5000; Log("Weapons check: "+ex.GetBaseException().Message); }
+    }
+
+    // ---- 1.6.6 Dead Eye, Eagle Eye, health and cores after a model change (20 XII 02:10: neither ability worked after the
+    // changes to Jack, Charles and Arthur, and a change took health and cores; Co-op had switched nothing off). Co-op swaps
+    // with SET_PLAYER_MODEL, a new player ped. JohnLook keeps the last values of the old ped and, 1 s after the change, puts
+    // them back on the new one, switches Dead Eye (unless Co-op's slow-motion rule has it off) and Eagle Eye on, and checks
+    // twice more (+2.5 s, +4 s: game scripts can switch them off after the swap). Logged each time.
+    int abilityPed, abilityRestores, savedHealth=-1;
+    long abilityAt, abilityRestoreAt;
+    readonly int[] savedCores={-1,-1,-1};   // 0 health, 1 stamina, 2 Dead Eye
+    float savedDeadEye=-1;
+    static bool CoopDeadEyeOff()=>CoopContract.Current.Find<FieldInfo>("SlowMo","_deadEyeOff",false)?.GetValue(null) is true;
+    internal static int RestoredHealth(int saved,int max,int now)=>saved<=0?now:max>0?Math.Min(saved,max):saved;
+    static string AbilityLine(int player,int ped)=>
+        $"health {ENTITY.GET_ENTITY_HEALTH(ped)}/{ENTITY.GET_ENTITY_MAX_HEALTH(ped,false)}, cores {ATTRIBUTE._GET_ATTRIBUTE_CORE_VALUE(ped,0)}/{ATTRIBUTE._GET_ATTRIBUTE_CORE_VALUE(ped,1)}/{ATTRIBUTE._GET_ATTRIBUTE_CORE_VALUE(ped,2)}, "+
+        $"Dead Eye {PLAYER._SPECIAL_ABILITY_GET_AMOUNT_CACHED(player).ToString("0.#",CultureInfo.InvariantCulture)} (active {PLAYER._IS_SPECIAL_ABILITY_ACTIVE(player)}), Eagle Eye enabled {PLAYER._IS_SECONDARY_SPECIAL_ABILITY_ENABLED(player)}";
+    void AbilityTick(object sender,EventArgs e){
+        long now=Environment.TickCount64;
+        if(now<abilityAt)return;
+        abilityAt=now+250;
+        try{
+            int player=PLAYER.PLAYER_ID(), ped=PLAYER.PLAYER_PED_ID();
+            if(ped==0||!ENTITY.DOES_ENTITY_EXIST(ped)||ENTITY.IS_ENTITY_DEAD(ped)){ abilityPed=0; abilityRestoreAt=0; return; }   // death: the game's own respawn
+            if(abilityPed!=0&&ped!=abilityPed){
+                abilityRestoreAt=now+1000; abilityRestores=0;
+                Log($"Abilities before the model change (ped {abilityPed} -> {ped}): health {savedHealth}, cores {savedCores[0]}/{savedCores[1]}/{savedCores[2]}, Dead Eye {savedDeadEye.ToString("0.#",CultureInfo.InvariantCulture)}");
+            }
+            abilityPed=ped;
+            if(abilityRestoreAt!=0){
+                if(now<abilityRestoreAt||!PED.IS_PED_READY_TO_RENDER(ped))return;
+                bool first=abilityRestores==0, coopOff=CoopDeadEyeOff();
+                if(first){
+                    int h=RestoredHealth(savedHealth,ENTITY.GET_ENTITY_MAX_HEALTH(ped,false),ENTITY.GET_ENTITY_HEALTH(ped));
+                    if(h!=ENTITY.GET_ENTITY_HEALTH(ped))ENTITY.SET_ENTITY_HEALTH(ped,h,0);
+                    for(int i=0;i<3;i++) if(savedCores[i]>=0) ATTRIBUTE._SET_ATTRIBUTE_CORE_VALUE(ped,i,savedCores[i]);
+                    float have=PLAYER._SPECIAL_ABILITY_GET_AMOUNT_CACHED(player);
+                    if(savedDeadEye>have+0.5f) PLAYER._SPECIAL_ABILITY_RESTORE_BY_AMOUNT(player,savedDeadEye-have,0,0,1);
+                }
+                if(!coopOff) PLAYER._SPECIAL_ABILITY_SET_DISABLED(player,false);
+                PLAYER._ENABLE_EAGLEEYE(player,true);
+                PLAYER._SECONDARY_SPECIAL_ABILITY_SET_DISABLED(player,false);
+                Log($"Abilities after the model change ({(first?"put back":"checked again")}): {AbilityLine(player,ped)}{(coopOff?"; Dead Eye left off: Co-op's slow-motion rule":"; Dead Eye and Eagle Eye switched on")}");
+                abilityRestores++;
+                abilityRestoreAt=abilityRestores<3?now+1500:0;
+                return;
+            }
+            savedHealth=ENTITY.GET_ENTITY_HEALTH(ped);
+            for(int i=0;i<3;i++) savedCores[i]=ATTRIBUTE._GET_ATTRIBUTE_CORE_VALUE(ped,i);
+            savedDeadEye=PLAYER._SPECIAL_ABILITY_GET_AMOUNT_CACHED(player);
+        }catch(Exception ex) when(Recoverable(ex)){ abilityAt=now+5000; Log("Abilities: "+ex.GetBaseException().Message); }
     }
 
     // ---- 1.6.5 Charles in Arthur's clothes: the Online male body with Charles's head, hair and skin (his own body pieces, so
@@ -1437,7 +1489,9 @@ public sealed class JohnLook : Script {
             PED.GET_META_PED_ASSET_TINT(ped,i,&pal,&t0,&t1,&t2);
             a.Tags.Add(new MetaTag{Drawable=d,Albedo=al,Normal=nm,Material=mt,Palette=pal,Tint0=(byte)t0,Tint1=(byte)t1,Tint2=(byte)t2});
             uint known=Known(d);
-            cats.Add(known!=0?known:PED._GET_PED_COMPONENT_CATEGORY_BY_INDEX(ped,i));
+            uint body=known==0?BodyCat(a.Tags[a.Tags.Count-1]):0;
+            // 1.6.6: the native category is a random one for John (see BodyCat): his unknown pieces stay clothes
+            cats.Add(known!=0?known:body!=0?body:a.Model==Profile.John?0:PED._GET_PED_COMPONENT_CATEGORY_BY_INDEX(ped,i));
         }
         return (a,cats.ToArray());
     }
@@ -1992,6 +2046,56 @@ public sealed class JohnLook : Script {
         Profile.Check(b);
         return b;
     }
+    // ---- 1.6.6 John's legs and belly (20 XII 02:10). _GET_PED_COMPONENT_CATEGORY_BY_INDEX counts the categories a ped has,
+    // not its meta-ped pieces: index i of GET_META_PED_ASSET_GUIDS got a random category (02:12 TAG: a garment as "head", a
+    // garment as "hair", drawable hashes as categories), so swapping John's face took real clothes and body pieces off.
+    // On John a piece now has a category only when JohnLook knows it: Known() for face parts, BodyCat() for the body.
+    // Body pieces are told by their skin textures and meshes, all seen in the 20 XII logs or player_jack.ymt:
+    internal const uint JohnUpperAb=0x79F4BBEE, JohnUpperNm=0x1759A86D, JohnUpperM=0x1F8E36F2;      // player_three_ms1_nude_upper_000_c0_000_ab/nm/m
+    internal const uint ArthurUpperAb=0x4376B868, ArthurUpperNm=0x07F772D2, ArthurUpperM=0x746C2134; // player_zero_nude_upper_000_c0_000_ab/nm/m
+    internal const uint ArthurLowerAb=0xDC8C527A, ArthurLowerNm=0x1DA1657F, ArthurLowerM=0x53C49D87; // player_zero_nude_lower_000_c0_000_ab/nm/m
+    internal const uint JohnUpperMesh=0x74D9389E;   // cs_johnmarston_ms1_nude_upper_005 (Co-op's John preset)
+    internal const uint PlayerLowerMesh=0x36B423ED; // player_zero_nude_lower_001 (saddlebag outfits on John)
+    internal static uint BodyCat(MetaTag t){
+        if(t.Albedo is JohnUpperAb or ArthurUpperAb||t.Normal is JohnUpperNm or ArthurUpperNm||t.Material is JohnUpperM or ArthurUpperM||
+           t.Drawable is JohnUpperMesh or 0xAF8D1F43u) return BodiesUpper;
+        if(t.Albedo==ArthurLowerAb||t.Normal==ArthurLowerNm||t.Material==ArthurLowerM||t.Drawable is PlayerLowerMesh or 0xE2527C43u or 0x2A8642ACu) return BodiesLower;
+        return 0;
+    }
+    internal static uint[] JohnCats(Appearance a){
+        var c=new uint[a.Tags.Count];
+        for(int i=0;i<c.Length;i++){ uint k=Known(a.Tags[i].Drawable); c[i]=k!=0?k:BodyCat(a.Tags[i]); }
+        return c;
+    }
+    // John's skin on every body piece, never a foreign mesh: the clothes come with the body mesh cut for them (a coat's
+    // body has no arms, ...), so the mesh stays and the upper body gets John's skin textures. A missing upper or lower body
+    // is always added: John's learned one, else the Co-op preset's upper mesh with John's skin and the player lower body.
+    internal static Appearance JohnSkin(Appearance target,MetaTag? upper,MetaTag? lower,out string what){
+        var b=new Appearance{Model=target.Model,Tags=new()};
+        int ups=0, lows=0, reskinned=0;
+        uint ab=upper?.Albedo??JohnUpperAb, nm=upper?.Normal??JohnUpperNm, m=upper?.Material??JohnUpperM;
+        foreach(var t0 in target.Tags){
+            var t=t0;
+            uint c=BodyCat(t);
+            if(c==BodiesUpper){
+                ups++;
+                if(t.Albedo!=ab||t.Normal!=nm||t.Material!=m){ t.Albedo=ab; t.Normal=nm; t.Material=m; reskinned++; }
+            }else if(c==BodiesLower) lows++;
+            b.Tags.Add(t);
+        }
+        var added=new List<string>();
+        if(ups==0&&b.Tags.Count<Appearance.MaxTags){
+            b.Tags.Add(upper??new MetaTag{Drawable=JohnUpperMesh,Albedo=JohnUpperAb,Normal=JohnUpperNm,Material=JohnUpperM});
+            added.Add(upper.HasValue?"learned upper":"preset upper");
+        }
+        if(lows==0&&b.Tags.Count<Appearance.MaxTags){
+            b.Tags.Add(lower??new MetaTag{Drawable=PlayerLowerMesh,Albedo=ArthurLowerAb,Normal=ArthurLowerNm,Material=ArthurLowerM});
+            added.Add(lower.HasValue?"learned lower":"player lower");
+        }
+        what=reskinned==0&&added.Count==0?null:$"{reskinned} upper body piece(s) given John's skin{(added.Count>0?", added: "+string.Join(", ",added):"")}";
+        return b;
+    }
+    static MetaTag? BodyTag(Appearance a,uint cat){ foreach(var t in a.Tags) if(BodyCat(t)==cat) return t; return null; }
     static void AddCats(Dictionary<uint,uint> map,Appearance a,uint[] cats){
         if(cats==null||a.Tags==null||cats.Length!=a.Tags.Count) return;
         for(int i=0;i<cats.Length;i++) if(cats[i]!=0&&!map.ContainsKey(a.Tags[i].Drawable)) map[a.Tags[i].Drawable]=cats[i];
@@ -2004,30 +2108,29 @@ public sealed class JohnLook : Script {
         try{
             if(!File.Exists(JohnBodyPath)){ Log("John body: none learned yet (JohnBody.look)"); return null; }
             var a=Profile.Read(JohnBodyPath); var c=ReadCats(JohnBodyPath);
-            if(a.Model!=Profile.John||c.Length!=a.Tags.Count||BodyIndexes(c).Count!=2) throw new InvalidDataException("no John body in it");
+            if(a.Model!=Profile.John||!BodyTag(a,BodiesUpper).HasValue) throw new InvalidDataException("no John body in it");   // 1.6.6: by skin, not by the saved categories
             johnBody=new WornLook(a,c);
             Log($"John body loaded: JohnBody.look ID={a.Signature():X8}");
         }catch(Exception ex) when(Recoverable(ex)){ Log("John body ignored: "+ex.GetBaseException().Message); }
         return johnBody;
     }
+    // 1.6.6: from any stable PLAYER_THREE look with John's own head and an upper body with John's skin (Co-op's preset after
+    // loading: cs_johnmarston_ms1_nude_upper_005), never from a look JohnLook put on. A lower body is kept when there is one.
     void LearnJohnBody(uint model,Appearance current,uint[] cats){
-        if(!BodySource(model,HeadOf(current,cats),cats)) return;
+        if(model!=Profile.John||!AnyJohn(HeadOf(current,cats))) return;
+        var up=BodyTag(current,BodiesUpper);
+        if(!up.HasValue||up.Value.Albedo!=JohnUpperAb) return;
+        var low=BodyTag(current,BodiesLower);
         var have=JohnBodyLook();
-        var idx=BodyIndexes(cats);
         if(have!=null){
-            var hi=BodyIndexes(have.Categories);
-            bool same=hi.Count==2;
-            for(int k=0;same&&k<2;k++){
-                bool found=false;
-                foreach(int j in hi) found|=have.Categories[j]==cats[idx[k]]&&SameTag(have.Outfit.Tags[j],current.Tags[idx[k]]);
-                same=found;
-            }
-            if(same) return;
+            var hu=BodyTag(have.Outfit,BodiesUpper); var hl=BodyTag(have.Outfit,BodiesLower);
+            if(hu.HasValue&&SameTag(hu.Value,up.Value)&&(!low.HasValue||(hl.HasValue&&SameTag(hl.Value,low.Value)))) return;
         }
         try{
-            Profile.Save(JohnBodyPath,current); SaveCats(JohnBodyPath,cats);
-            johnBody=new WornLook(current,cats); johnBodyRead=true;
-            Log($"John body learned: pieces {current.Tags[idx[0]].Drawable:X8} and {current.Tags[idx[1]].Drawable:X8} (head {HeadOf(current,cats):X8})");
+            var jc=JohnCats(current);
+            Profile.Save(JohnBodyPath,current); SaveCats(JohnBodyPath,jc);
+            johnBody=new WornLook(current,jc); johnBodyRead=true;
+            Log($"John body learned: upper {up.Value.Drawable:X8}{(low.HasValue?$", lower {low.Value.Drawable:X8}":", no lower body in this look")} (head {HeadOf(current,cats):X8})");
         }catch(Exception ex) when(Recoverable(ex)){ Log("John body not saved: "+ex.GetBaseException().Message); }
     }
     void SelectLook(uint model,int preset){
@@ -2057,6 +2160,17 @@ public sealed class JohnLook : Script {
             uint[] cats=null;
             try{ if(File.Exists(path+".cats")){ var c=ReadCats(path); if(c.Length==outfit.Tags.Count)cats=c; } }
             catch(Exception ex) when(Recoverable(ex)){ Log($"Last outfit categories ignored: {ex.GetBaseException().Message}"); }
+            if(key.model==Profile.John){   // 1.6.6: saved categories came from the native's random list; the body is always there
+                var bu=JohnBodyLook();
+                var fixedLook=JohnSkin(outfit,bu!=null?BodyTag(bu.Outfit,BodiesUpper):null,bu!=null?BodyTag(bu.Outfit,BodiesLower):null,out string what);
+                cats=JohnCats(fixedLook);
+                if(what!=null){
+                    try{ File.Copy(path,path+".before-166",true); Profile.Save(path,fixedLook); SaveCats(path,cats); }
+                    catch(Exception ex) when(Recoverable(ex)){ Log("Last outfit repair not saved: "+ex.GetBaseException().Message); }
+                    Log($"Last outfit {Path.GetFileName(path)} repaired: {what} ({outfit.Tags.Count} -> {fixedLook.Tags.Count} pieces; old file kept as .before-166)");
+                    outfit=fixedLook;
+                }else{ try{ SaveCats(path,cats); }catch(Exception ex) when(Recoverable(ex)){ Log("Last outfit categories not rewritten: "+ex.GetBaseException().Message); } }
+            }
             var look=new WornLook(outfit,cats);
             wornLooks[key]=look;
             Log($"Last outfit loaded: {Path.GetFileName(path)}, ID={outfit.Signature():X8}, pieces={outfit.Tags.Count}, categories={(cats!=null?"yes":"no")}");
@@ -2439,7 +2553,7 @@ public sealed class JohnLook : Script {
             if(wardrobeClothes!=null){
                 var body=known?.Categories!=null?known:sample;
                 var face=ReadOrCaptureNativeFace(ped,current,cats);
-                target=JohnBody(wardrobeClothes.Outfit,wardrobeClothes.Categories,face,body.Outfit,body.Categories,true);
+                target=JohnBody(wardrobeClothes.Outfit,wardrobeClothes.Categories,face,body.Outfit,body.Categories,false);   // 1.6.6: body meshes stay, JohnSkin gives the skin
                 nativeSelection=true;
             }else if(resetOutfit&&known!=null&&!nativeSelection){
                 target=known.Outfit;
@@ -2451,8 +2565,7 @@ public sealed class JohnLook : Script {
             }else if(model==Profile.John){
                 if(!cats.Contains(Head)){ Gate("John's look has no head piece the repair knows"); return; }
                 var face=ReadOrCaptureNativeFace(ped,current,cats);
-                bool useSkin=known?.Categories!=null&&(sameClothes||nativeSelection||ArthurHead(head));
-                target=JohnBody(current,cats,face,known?.Outfit??default,known?.Categories,useSkin);
+                target=JohnBody(current,cats,face,known?.Outfit??default,known?.Categories,false);   // 1.6.6 (was useSkin: a body mesh from other clothes)
             }else if(known!=null&&(foreignHead||(sameClothes&&(repairOutfit||outfitWindow))))target=known.Outfit;
             else if(foreignHead)return;
 
@@ -2463,16 +2576,15 @@ public sealed class JohnLook : Script {
                 AddCats(catOf,current,cats);
                 if(known!=null)AddCats(catOf,known.Outfit,known.Categories);
                 if(wardrobeClothes!=null)AddCats(catOf,wardrobeClothes.Outfit,wardrobeClothes.Categories);
+                // 1.6.6: John's skin on the look's own body meshes; a missing upper or lower body always added
                 var storedBody=JohnBodyLook();
-                if(storedBody!=null){
-                    AddCats(catOf,storedBody.Outfit,storedBody.Categories);
-                    var withBody=WithJohnBody(target,catOf,storedBody.Outfit,storedBody.Categories,out int replaced);
-                    if(!SameAppearance(withBody,target))Log($"John body put under the look: {replaced} body piece(s) out, John's 2 from JohnBody.look in");
-                    target=withBody;
-                }else if(!johnBodyMissingSaid){
-                    johnBodyMissingSaid=true;
-                    Log("John body unknown: no stable look with John's own head and body seen yet; the look goes on as it is");
-                }
+                MetaTag? learnedUp=storedBody!=null?BodyTag(storedBody.Outfit,BodiesUpper):null;
+                MetaTag? learnedLow=storedBody!=null?BodyTag(storedBody.Outfit,BodiesLower):null;
+                if(storedBody==null&&!johnBodyMissingSaid){ johnBodyMissingSaid=true; Log("John body: none learned yet; the built-in John skin and player lower body are used"); }
+                var withBody=JohnSkin(target,learnedUp,learnedLow,out string bodyWhat);
+                if(bodyWhat!=null)Log("John body under the look: "+bodyWhat);
+                target=withBody;
+                foreach(var t in target.Tags){ uint bc=BodyCat(t); if(bc!=0)catOf[t.Drawable]=bc; }
             }
 
             if(nativeSelection){
