@@ -36,7 +36,7 @@ static class DryTest {
         Check(jo.Count==14&&jo[0]==("Outfit 13: Rancher teen (young, default) (now)","preset:12")&&jo[1]==("Outfit 1: Default","preset:0")&&jo[13].id=="preset:13",
               "Jack (~14) outfits: all 14 variants, Rancher teen first, default and marked now");
         var jh=Rows(2,jack14);
-        Check(jh.Count==3&&jh[0]==("Jack: clean shaven (young, default)","jbeard:0")&&jh[1]==("Jack: moustache (now)","jbeard:1")&&jh[2].id=="jbeard:2",
+        Check(jh.Count==5&&jh[0]==("Jack hair: short (young, default) (now)","jhair:0")&&jh[1].id=="jhair:1"&&jh[2]==("Jack: clean shaven (young, default)","jbeard:0")&&jh[3]==("Jack: moustache (now)","jbeard:1")&&jh[4].id=="jbeard:2",
               "Hair as Jack (~14): clean shaven by default, two moustaches of player_jack");
         Check((int)tabs.GetMethod("ParseBeard").Invoke(null,new object[]{"2"})==2&&(int)tabs.GetMethod("ParseBeard").Invoke(null,new object[]{"7"})==0&&
               (int)tabs.GetMethod("ParseBeard").Invoke(null,new object[]{""})==0,"Jack beard setting: 0-2, anything else clean shaven");
@@ -391,6 +391,28 @@ static class DryTest {
               !Source(0x00B69710u,0xC266C5FAu,new uint[]{HeadCat,Cloth,Up})&&!Source(0x0D7114C9u,0xC266C5FAu,bodyCats)&&
               !Source(0x00B69710u,0xC266C5FAu,new uint[]{HeadCat,Up,Up,Low}),
               "John's body is learned only from PLAYER_THREE with John's head and exactly one upper and one lower body");
+        // 1.6.9: categories by asset name (Charles's pieces seen 20 XII), Jack's head independent of the outfit.
+        {
+            uint jn(string n)=>(uint)prof.GetMethod("Joaat",S).Invoke(null,new object[]{n});
+            uint NC(MetaTag t)=>(uint)jl.GetMethod("NamedCat",S).Invoke(null,new object[]{t});
+            MetaTag D(string n)=>new MetaTag{Drawable=jn(n),Albedo=1,Normal=2,Material=3};
+            Check(NC(D("cs_charlessmith_ms1_head_000"))==0x378AD10Cu&&NC(D("cs_charlessmith_ms1_hair_000"))==0x864B03AEu&&
+                  NC(D("cs_charlessmith_ms1_eye_cap_000"))==0xF87BA513u&&NC(D("cs_charlessmith_ms1_nude_upper_002"))==0x0B3966C9u&&
+                  NC(D("cs_charlessmith_ms1_shirt_000"))==0&&NC(D("cs_mrsadler_ms1_head_001"))==0x378AD10Cu&&NC(D("hair_mr1_017"))==0x864B03AEu,
+                  "categories by asset name: Charles's head, hair, eye cap and body; his shirt stays clothes; Sadie's head; RDO hair");
+            var adult=new Appearance{Model=0x12527F92u,Tags=new List<MetaTag>{D("cs_abemaclean_ms1_head_000"),D("cs_johnmarston_ms1_hair_000"),D("hair_mr1_017"),
+                D("mp_stache_mr1_lbt_009"),D("player_three_ms1_nude_upper_000_glove"),D("player_three_ms1_gloves_000_full"),D("player_zero_hat_004")}};
+            Appearance Head(Appearance a,int h,int b)=>(Appearance)jl.GetMethod("JackHeadLook",S).Invoke(null,new object[]{a,h,b});
+            var young=Head(adult,0,0);
+            Check(young.Tags.Count(t=>t.Drawable==jn("cs_mp_seth_ms1_head_000"))==1&&young.Tags.Count(t=>NC(t)==0x378AD10Cu)==1&&
+                  young.Tags.Any(t=>t.Drawable==jn("cs_abemaclean_ms1_hair_000"))&&!young.Tags.Any(t=>t.Drawable==jn("hair_mr1_017"))&&
+                  !young.Tags.Any(t=>t.Drawable==jn("mp_stache_mr1_lbt_009"))&&young.Tags.Any(t=>t.Drawable==jn("player_zero_hat_004"))&&
+                  young.Tags.Any(t=>t.Drawable==jn("player_zero_nude_upper_000_glove"))&&!young.Tags.Any(t=>t.Drawable==jn("player_three_ms1_nude_upper_000_glove")),
+                  "Jack: an outfit preset brings clothes and hat only; the young head, short hair, no moustache; the gloved body with forearms");
+            var longHair=Head(adult,1,1);
+            Check(longHair.Tags.Count(t=>NC(t)==0x864B03AEu)==2&&longHair.Tags.Count(t=>t.Drawable==jn("mp_stache_mr1_lbt_009"))==1&&
+                  Head(young,0,0).Tags.Count==young.Tags.Count,"Jack: long hair (adult pair) and moustache on request; putting the head on twice changes nothing");
+        }
         // 1.6.5 (test 20 XII 01:40-02:00): Jack's moustache, saddlebag looks never kept, weapons, Charles's scale, the pad.
         uint stache=(uint)jl.GetField("JackStache",S).GetValue(null);
         Appearance JackLook(params uint[] d)=>new Appearance{Model=0x12527F92u,Tags=d.Select(T).ToList()};

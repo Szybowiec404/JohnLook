@@ -133,6 +133,7 @@ internal sealed class MenuState {
     public int Preset=-1;                      // 1.6.5: the worn Co-op preset (0-based), -1 unknown
     public bool ForeignLook;                   // 1.6.5: the worn character has Arthur's head on (saddlebag): "now" says so
     public int JackBeard;                      // 1.6.5: 0 none (young, default), 1 moustache, 2 lighter moustache (player_jack.ymt)
+    public int JackHair;                       // 1.6.9: 0 short (teen, default), 1 long (adult pair)
 }
 internal static class MenuTabs {
     public static readonly string[] Names={"Character","Outfits","Hair","Settings"};
@@ -153,6 +154,8 @@ internal static class MenuTabs {
     public static readonly string[] JackOutfits={"Default","One eye","Elegant suit","Cattle rustler","Old poncho","Reyes rebels",
         "US Army","US law","Old duster","Legend","FBI","Rancher","Rancher teen","Legend east"};
     public static readonly string[] JackBeards={"clean shaven (young, default)","moustache","moustache, lighter"};
+    public static readonly string[] JackHairs={"short (young, default)","long (adult)"};
+    public static int ParseHair(string v)=>int.TryParse((v??"").Trim(),out int n)&&n>=0&&n<JackHairs.Length?n:0;
     public const int JackTeenPreset=12;
     public static List<int> JackOrder(int count,ISet<int> empty){
         var l=UsablePresets(count,empty);
@@ -225,6 +228,7 @@ internal static class MenuTabs {
             break;
         case 2:
             if(s.Who==Who.OlderJack){
+                for(int i=0;i<JackHairs.Length;i++) r.Add(($"Jack hair: {JackHairs[i]}{(i==s.JackHair?" (now)":"")}","jhair:"+i));
                 for(int i=0;i<JackBeards.Length;i++) r.Add(($"Jack: {JackBeards[i]}{(i==s.JackBeard?" (now)":"")}","jbeard:"+i));
                 break;
             }
@@ -457,7 +461,7 @@ public sealed class JohnLook : Script {
         Tick+=TabTick;
         Tick+=GuiTick;   // 1.5.14 graphic panel: draws and reads the pad only while it is open
         Profile.Trace=Log;
-        Log($"JohnLook 1.6.8 preview / gui={(gui?"Graphic":"List")} / menu={menuKey} alt={altMenuKey} pad={(padMenu?padName:"off")} / Ctrl+PageDown or Ctrl+PageUp / Ctrl+F8 capture, Shift+F8 apply, Ctrl+Shift+F8 undo");
+        Log($"JohnLook 1.6.9 preview / gui={(gui?"Graphic":"List")} / menu={menuKey} alt={altMenuKey} pad={(padMenu?padName:"off")} / Ctrl+PageDown or Ctrl+PageUp / Ctrl+F8 capture, Shift+F8 apply, Ctrl+Shift+F8 undo");
         CheckCoopContract(Environment.TickCount64);
         try { Profile.TrimLegacyBackups(Root); }
         catch(Exception ex) when(Recoverable(ex)){ Log("Backup cleanup: "+ex.GetBaseException().Message); }
@@ -687,7 +691,7 @@ public sealed class JohnLook : Script {
     int tab;
     static string padSetting=MenuTabs.DefaultPad;
     MenuState ReadState(){
-        var s=new MenuState{JackBeard=jackBeard,Foreign=foreignMode,Slot=slot,StyleSlot=styleSlot,Auto=auto,CompanionAuto=companionAuto,CompanionBody=companionBody,Pad=MenuTabs.PadLabel(padMenu?padSetting:"No"),Graphic=gui};
+        var s=new MenuState{JackHair=jackHair,JackBeard=jackBeard,Foreign=foreignMode,Slot=slot,StyleSlot=styleSlot,Auto=auto,CompanionAuto=companionAuto,CompanionBody=companionBody,Pad=MenuTabs.PadLabel(padMenu?padSetting:"No"),Graphic=gui};
         int p=PLAYER.PLAYER_PED_ID();
         uint m=p!=0&&ENTITY.DOES_ENTITY_EXIST(p)?ENTITY.GET_ENTITY_MODEL(p):0;
         bool swapped=Status<bool>("SelfLook","Swapped");
@@ -741,6 +745,7 @@ public sealed class JohnLook : Script {
             case "foreign": return ()=>{foreignMode=MenuTabs.NextForeign(foreignMode);SaveIni("Companion","Foreign",foreignMode);foreignBlocked=0;Log("Foreign clothes: "+foreignMode);};
             case "gui": return ()=>SetGui(!gui);
             case "jbeard": return ()=>pendingMenuAction=()=>SetJackBeard(n);
+            case "jhair": return ()=>pendingMenuAction=()=>SetJackHair(n);
             default: return null;
         }
     }
@@ -862,7 +867,7 @@ public sealed class JohnLook : Script {
         return b;
     }
     bool JackBeardStep(long now,int ped,Appearance current,uint sig){
-        var want=JackBeardLook(current,jackBeard);
+        var want=JackHeadLook(current,jackHair,jackBeard);   // 1.6.9: the whole young head, not only the moustache
         if(SameAppearance(want,current)){ jackBeardTries=0; return false; }
         if(!JohnLookTakesForeign(Profile.OlderJack)){
             if(!jackBeardFlagSaid){ jackBeardFlagSaid=true; Log("Jack (~14) moustache: this Co-op build can't hand its outfit fix to JohnLook (SelfLook.ForeignTakenOver): left as the outfit has it"); }
@@ -870,29 +875,38 @@ public sealed class JohnLook : Script {
         }
         if(sig==jackYoungSig||jackBeardTries>=3)return false;
         jackYoungSig=sig; jackBeardTries++;
-        Apply(ped,want);
+        Apply(ped,want); JackExpressions(ped);
         if(appliedLooks.Count>64)appliedLooks.Clear();
         appliedLooks.Add(Fingerprint(want));
         lastAction=now; sampleLook=null; scanAfter=now+600;
-        Log($"Jack (~14): {MenuTabs.JackBeards[jackBeard]}, pieces {current.Tags.Count} -> {want.Tags.Count}");
+        Log($"Jack (~14): young head, {MenuTabs.JackHairs[jackHair]} hair, {MenuTabs.JackBeards[jackBeard]}, pieces {current.Tags.Count} -> {want.Tags.Count}");
         return true;
+    }
+    void SetJackHair(int n){
+        jackHair=MenuTabs.ParseHair(n.ToString(CultureInfo.InvariantCulture));
+        SaveIni("Jack","Hair",jackHair.ToString(CultureInfo.InvariantCulture));
+        Log("Jack (~14) hair: "+MenuTabs.JackHairs[jackHair]);
+        PutJackHead();
     }
     void SetJackBeard(int n){
         jackBeard=MenuTabs.ParseBeard(n.ToString(CultureInfo.InvariantCulture));
         SaveIni("Jack","Beard",jackBeard.ToString(CultureInfo.InvariantCulture));
-        jackYoungSig=0; jackBeardTries=0;
         Log("Jack (~14) beard: "+MenuTabs.JackBeards[jackBeard]);
+        PutJackHead();
+    }
+    void PutJackHead(){
+        jackYoungSig=0; jackBeardTries=0;
         try{
             int ped=PLAYER.PLAYER_PED_ID();
             if(ped==0||!ENTITY.DOES_ENTITY_EXIST(ped)||ENTITY.GET_ENTITY_MODEL(ped)!=Profile.OlderJack){ Say("Saved: Jack (~14) wears it next time"); return; }
             var (a,cats)=CaptureCats(ped);
-            var want=JackBeardLook(a,jackBeard);
+            var want=JackHeadLook(a,jackHair,jackBeard);
             if(!SameAppearance(want,a)){
-                Apply(ped,want); appliedLooks.Add(Fingerprint(want)); lastAction=Environment.TickCount64;
+                Apply(ped,want); JackExpressions(ped); appliedLooks.Add(Fingerprint(want)); lastAction=Environment.TickCount64;
                 wornLooks.Remove((Profile.OlderJack,CoopOutfit()));
             }
-            Say("Jack: "+MenuTabs.JackBeards[jackBeard]);
-        }catch(Exception ex) when(Recoverable(ex)){ Say("Jack beard: "+ex.GetBaseException().Message); }
+            Say($"Jack: {MenuTabs.JackHairs[jackHair]} hair, {MenuTabs.JackBeards[jackBeard]}");
+        }catch(Exception ex) when(Recoverable(ex)){ Say("Jack head: "+ex.GetBaseException().Message); }
     }
 
     // ---- 1.6.5 weapons after a model change (20 XII: the epilogue boy Jack got 8 dynamite). A new player ped can come with
@@ -1571,9 +1585,9 @@ public sealed class JohnLook : Script {
             PED.GET_META_PED_ASSET_TINT(ped,i,&pal,&t0,&t1,&t2);
             a.Tags.Add(new MetaTag{Drawable=d,Albedo=al,Normal=nm,Material=mt,Palette=pal,Tint0=(byte)t0,Tint1=(byte)t1,Tint2=(byte)t2});
             uint known=Known(d);
-            uint body=known==0?BodyCat(a.Tags[a.Tags.Count-1]):0;
-            // 1.6.6: the native category is a random one for John (see BodyCat): his unknown pieces stay clothes
-            cats.Add(known!=0?known:body!=0?body:a.Model==Profile.John?0:PED._GET_PED_COMPONENT_CATEGORY_BY_INDEX(ped,i));
+            // 1.6.9: never the native category (_GET_PED_COMPONENT_CATEGORY_BY_INDEX lists the ped's categories, not one per piece):
+            // a piece JohnLook knows by its hash (Known) or by its asset name (NamedCat: head, hair, eyes, body, ...), else clothes
+            cats.Add(known!=0?known:NamedCat(a.Tags[a.Tags.Count-1]));
         }
         return (a,cats.ToArray());
     }
@@ -2144,6 +2158,81 @@ public sealed class JohnLook : Script {
         if(t.Albedo==ArthurLowerAb||t.Normal==ArthurLowerNm||t.Material==ArthurLowerM||t.Drawable is PlayerLowerMesh or 0xE2527C43u or 0x2A8642ACu) return BodiesLower;
         return 0;
     }
+    // ---- 1.6.9 categories by asset name. Story peds name their pieces <ped>_ms1_<part>_NNN (checked 20 XII on Charles's saved
+    // look: cs_charlessmith_ms1_head_000, _hair_000, _eyes_000, _eye_cap_000, _eyebrows_000, _teeth_000, _nude_upper_002, ...),
+    // player_jack's face comes from cs_mp_seth / cs_abemaclean / cs_mp_lee, RDO hair is hair_mr1_NNN. The hashes of every such
+    // name are made once; a piece is a face part or body when its drawable (or, for body and head skins, its albedo) is one.
+    static readonly Dictionary<uint,uint> NameCats=MakeNameCats();
+    static Dictionary<uint,uint> MakeNameCats(){
+        var d=new Dictionary<uint,uint>();
+        var parts=new (string part,uint cat)[]{("head",Head),("hair",Hair),("eyes",0xEA24B45E),("eye_cap",0xF87BA513),("eyebrows",0x0EAF8BBE),
+            ("eyelashes",0xDE72533B),("teeth",0x96EDAE5C),("beard",0x15D3C7F2),("beards_chin",0x15D3C7F2),("beards_chops",0xB6B63737),
+            ("mustache",0xECC8B25A),("beards_mustache",0xECC8B25A),("beards_complete",0xF8016BCA),("nude_upper",BodiesUpper),("nude_lower",BodiesLower)};
+        string[] peds={"cs_charlessmith","cs_mrsadler","cs_johnmarston","cs_mp_seth","cs_abemaclean","cs_mp_lee","cs_jackmarston_teen",
+            "cs_famousgunslinger_04","player_three","player_zero","cs_hoseamatthews","cs_javierescuella","cs_dutch","cs_abigailroberts"};
+        string[] sufs={"","_glove","_long_sleeve","_short_sleeve"};
+        void Add(string name,uint cat){ uint h=Profile.Joaat(name); if(!d.ContainsKey(h)) d[h]=cat; }
+        foreach(var p in peds) foreach(var sep in new[]{"_ms1_","_"}) foreach(var (part,cat) in parts) for(int i=0;i<20;i++){
+            string n=$"{p}{sep}{part}_{i:D3}";
+            bool body=cat==BodiesUpper||cat==BodiesLower;
+            if(body) foreach(var s in sufs) Add(n+s,cat); else Add(n,cat);
+            if(body||cat==Head) Add(n+"_c0_000_ab",cat);
+        }
+        for(int i=0;i<60;i++){ Add($"hair_mr1_{i:D3}",Hair); Add($"hair_fr1_{i:D3}",Hair); Add($"mp_stache_mr1_lbt_{i:D3}",0xECC8B25A); }
+        // RDO bodies: head and body skins by tone (mp_head_mr1_sc08_c0_000_ab, ...)
+        foreach(var g in new[]{"mr1","fr1"}) for(int s=1;s<=12;s++) for(int v=0;v<4;v++){
+            Add($"mp_head_{g}_sc{s:D2}_c0_{v:D3}_ab",Head); Add($"mp_body_{g}_sc{s:D2}_c0_{v:D3}_ab",BodiesUpper);
+        }
+        return d;
+    }
+    internal static uint NamedCat(MetaTag t){
+        if(NameCats.TryGetValue(t.Drawable,out uint c)) return c;
+        uint b=BodyCat(t); if(b!=0) return b;
+        if(NameCats.TryGetValue(t.Albedo,out c)&&(c==Head||c==BodiesUpper||c==BodiesLower)) return c;
+        return 0;
+    }
+
+    // ---- 1.6.9 Jack (~14): his head does not follow the outfit (20 XII: a preset changed head, hair and beard). Every Jack look
+    // gets the young head of player_jack_rancher_teen (head cs_mp_seth, eyes, lashes, eye cap, teeth: player_jack.ymt) with the
+    // hair of Hair > Jack (short teen, or the long adult pair) and the moustache choice; the outfit only brings clothes.
+    int jackHair=MenuTabs.ParseHair(ReadIni("Jack","Hair","0"));
+    static MetaTag Tg(string d,string a,string n,string m,uint pal=0,byte t0=0,byte t1=0,byte t2=0)=>
+        new MetaTag{Drawable=Hx(d),Albedo=Hx(a),Normal=Hx(n),Material=Hx(m),Palette=pal,Tint0=t0,Tint1=t1,Tint2=t2};
+    static uint Hx(string s)=>s.StartsWith("0x")?Convert.ToUInt32(s.Substring(2),16):Profile.Joaat(s);
+    internal static List<MetaTag> JackFaceTags(int hair){
+        var l=new List<MetaTag>{
+            Tg("cs_mp_seth_ms1_head_000","cs_famousgunslinger_04_ms1_coat_000_c0_000_ab","cs_famousgunslinger_04_ms1_coat_000_c0_000_nm","cs_famousgunslinger_04_ms1_coat_000_c0_000_m"),
+            Tg("cs_mp_seth_ms1_eyes_000","cs_abemaclean_ms1_pants_000_c0_000_ab","eyes_gen_0000_c0_000_nm","eyes_gen_0000_c0_000_m"),
+            Tg("cs_mp_lee_ms1_eyelashes_000","player_three_ms1_eyelashes_000_c0_000_ab","player_three_ms1_eyelashes_000_c0_000_nm","player_three_ms1_eyelashes_000_c0_000_m"),
+            Tg("cs_mp_seth_ms1_eye_cap_000","eye_cap_gen_0000_c0_000_ab","eye_cap_gen_0000_c0_000_nm","eye_cap_gen_0000_c0_000_m"),
+            Tg("0x47789999","0x7480EBA5","teeth_story_0000_c0_000_nm","teeth_story_0000_c0_000_m")};
+        if(hair==1){
+            l.Add(Tg("cs_johnmarston_ms1_hair_000","hair_gen_999_c0_999_ab","hair_gen_999_c0_999_nm","hair_gen_999_c0_999_m",0xDFB1F64C,20,17,22));
+            l.Add(Tg("hair_mr1_017","hair_gen_999_c0_999_ab","hair_gen_999_c0_999_nm","hair_gen_999_c0_999_m",0xDFB1F64C,20,17,22));
+        }else l.Add(Tg("cs_abemaclean_ms1_hair_000","hair_gen_999_c0_999_ab","hair_gen_999_c0_999_nm","hair_gen_999_c0_999_m",0xDFB1F64C,20,17,22));
+        return l;
+    }
+    // The rancher_teen face shape (its <expressions>), put on after a look so the head stays young on every outfit.
+    static readonly (int id,float value)[] JackTeenExpressions={(36277,-0.1f),(41478,-0.82f),(27779,-0.9f),(50460,-0.9f),(49787,-0.8f),(46032,-0.7f),(8420,-0.7f),(64834,-0.5f),(42067,-0.6f)};
+    static readonly uint JackGloveBody=Profile.Joaat("player_three_ms1_nude_upper_000_glove"), PlayerGloveBody=Profile.Joaat("player_zero_nude_upper_000_glove");
+    internal static Appearance JackHeadLook(Appearance a,int hair,int beard){
+        var b=new Appearance{Model=a.Model,Tags=new()};
+        foreach(var t0 in a.Tags){
+            var t=t0;
+            uint c=Known(t.Drawable); if(c==0) c=NamedCat(t);
+            if(Face(c)||t.Drawable==JackStache) continue;
+            // old poncho, Reyes rebels (20 XII: no forearms): the gloved John body of the mod has no forearms on Jack;
+            // the other gloved outfits use player_zero's, so that one goes on, with the same skin
+            if(t.Drawable==JackGloveBody) t.Drawable=PlayerGloveBody;
+            b.Tags.Add(t);
+        }
+        foreach(var t in JackFaceTags(hair)) if(b.Tags.Count<Appearance.MaxTags) b.Tags.Add(t);
+        if(beard>0&&b.Tags.Count<Appearance.MaxTags) b.Tags.Add(JackStacheTag(beard));
+        return b;
+    }
+    static void JackExpressions(int ped){
+        foreach(var (id,v) in JackTeenExpressions) PED._SET_CHAR_EXPRESSION(ped,id,v);
+    }
     internal static uint[] JohnCats(Appearance a){
         var c=new uint[a.Tags.Count];
         for(int i=0;i<c.Length;i++){ uint k=Known(a.Tags[i].Drawable); c[i]=k!=0?k:BodyCat(a.Tags[i]); }
@@ -2675,7 +2764,7 @@ public sealed class JohnLook : Script {
             }else if(known!=null&&(foreignHead||(sameClothes&&(repairOutfit||outfitWindow))))target=known.Outfit;
             else if(foreignHead)return;
 
-            if(model==Profile.OlderJack&&JohnLookTakesForeign(model))target=JackBeardLook(target,jackBeard);   // 1.6.5
+            if(model==Profile.OlderJack&&JohnLookTakesForeign(model))target=JackHeadLook(target,jackHair,jackBeard);   // 1.6.5, 1.6.9 whole head
             Dictionary<uint,uint> catOf=null;
             if(model==Profile.John&&!nativeJohnFace){
                 catOf=new Dictionary<uint,uint>();
