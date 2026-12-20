@@ -1,5 +1,10 @@
 # JohnLook changelog
 
+## 1.6.7 Preview
+- Detect John's game outfit changes even when his garments have no reliable category.
+- Put John's face back on his current native outfit without resetting the body's components.
+- Leave the saved upper/lower mesh pair that failed visually in 1.6.6 on disk and start with John's native preset.
+
 ## 1.6.6 Preview (20 XII 02:10: John still without legs and belly; Dead Eye and Eagle Eye gone after model changes)
 - Root cause of the holes: `_GET_PED_COMPONENT_CATEGORY_BY_INDEX` lists the categories a ped has, not one per meta-ped piece. Piece i got a random category; the 02:12 log shows a garment taken as a head, another as hair, and drawable hashes as categories. Putting John's face back therefore took real clothes and body pieces off. For John, a piece now has a category only when JohnLook knows it: face parts by `Known()`, the body by its skin textures and meshes (player_three/player_zero nude upper and lower, seen in the logs and in player_jack.ymt). Everything else counts as clothes and stays.
 - Body: the clothes' own body mesh stays (a body is cut to fit its clothes; swapping meshes makes holes). The upper body gets John's skin (`player_three_ms1_nude_upper_000`). A missing upper or lower body is always added: John's learned one, else the Co-op preset's upper (`cs_johnmarston_ms1_nude_upper_005`) and the player lower body (`player_zero_nude_lower_001`). John's body is learned from Co-op's preset after loading (any stable John-head look with John's skin), before the last outfit goes on. A saved last outfit without a body is repaired on load; the old file is kept as `.before-166`, and its categories are recomputed.

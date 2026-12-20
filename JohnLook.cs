@@ -457,7 +457,7 @@ public sealed class JohnLook : Script {
         Tick+=TabTick;
         Tick+=GuiTick;   // 1.5.14 graphic panel: draws and reads the pad only while it is open
         Profile.Trace=Log;
-        Log($"JohnLook 1.6.6 preview / gui={(gui?"Graphic":"List")} / menu={menuKey} alt={altMenuKey} pad={(padMenu?padName:"off")} / Ctrl+PageDown or Ctrl+PageUp / Ctrl+F8 capture, Shift+F8 apply, Ctrl+Shift+F8 undo");
+        Log($"JohnLook 1.6.7 preview / gui={(gui?"Graphic":"List")} / menu={menuKey} alt={altMenuKey} pad={(padMenu?padName:"off")} / Ctrl+PageDown or Ctrl+PageUp / Ctrl+F8 capture, Shift+F8 apply, Ctrl+Shift+F8 undo");
         CheckCoopContract(Environment.TickCount64);
         try { Profile.TrimLegacyBackups(Root); }
         catch(Exception ex) when(Recoverable(ex)){ Log("Backup cleanup: "+ex.GetBaseException().Message); }
@@ -1097,6 +1097,10 @@ public sealed class JohnLook : Script {
     }
     // Clothes = pieces that are neither face (Face(): head, hair, beard, eyes, teeth...) nor body skin.
     static int ClothingPieces(uint[] cats)=>cats.Count(c=>c!=0&&!CompanionPart(c,true));
+    // John's unknown drawables deliberately have no category. After a validated
+    // capture they still count as outfit pieces for native wardrobe detection.
+    static int NativeClothingPieces(uint model,uint[] cats)=>model==Profile.John
+        ?cats.Count(c=>!CompanionPart(c,true)):ClothingPieces(cats);
     void ChoosePreset(uint model,int preset){
         try {
             int ped=PLAYER.PLAYER_PED_ID();
@@ -1416,6 +1420,17 @@ public sealed class JohnLook : Script {
         if(PLAYER.PLAYER_PED_ID()!=ped || !ENTITY.DOES_ENTITY_EXIST(ped) || ENTITY.IS_ENTITY_DEAD(ped) || ENTITY.GET_ENTITY_MODEL(ped)!=a.Model ||
            !Status<bool>("SelfLook","Swapped")) throw new InvalidOperationException("Model changed");
         CoopMethod("Looks","Apply").Invoke(null,new object[]{ped,a});
+    }
+    static void ApplyNativeJohnFace(int ped,Appearance current,Appearance target){
+        if(PLAYER.PLAYER_PED_ID()!=ped||ENTITY.GET_ENTITY_MODEL(ped)!=Profile.John||
+           ENTITY.IS_ENTITY_DEAD(ped)||!Status<bool>("SelfLook","Swapped"))throw new InvalidOperationException("Model changed");
+        var faceCategories=new HashSet<uint>();
+        foreach(var t in current.Tags){ uint c=Known(t.Drawable); if(Face(c))faceCategories.Add(c); }
+        foreach(var t in target.Tags){ uint c=Known(t.Drawable); if(Face(c))faceCategories.Add(c); }
+        foreach(uint c in faceCategories)PED.REMOVE_TAG_FROM_META_PED(ped,c,0);
+        foreach(var t in target.Tags)if(Face(Known(t.Drawable)))
+            PED._SET_META_PED_TAG(ped,t.Drawable,t.Albedo,t.Normal,t.Material,t.Palette,t.Tint0,t.Tint1,t.Tint2);
+        PED._UPDATE_PED_VARIATION(ped,false,true,true,true,false);
     }
     static int RequireJohn(bool capture) {
         int ped=PLAYER.PLAYER_PED_ID();
@@ -2096,6 +2111,10 @@ public sealed class JohnLook : Script {
         return b;
     }
     static MetaTag? BodyTag(Appearance a,uint cat){ foreach(var t in a.Tags) if(BodyCat(t)==cat) return t; return null; }
+    // The exact surrogate pair reconstructed in 1.6.6 still rendered with
+    // holes. Keep that saved file, but start from the game's native preset.
+    static bool HasBrokenJohnBody(Appearance a)=>a.Model==Profile.John&&
+        a.Tags.Any(t=>t.Drawable==0xAF8D1F43u)&&a.Tags.Any(t=>t.Drawable==PlayerLowerMesh);
     static void AddCats(Dictionary<uint,uint> map,Appearance a,uint[] cats){
         if(cats==null||a.Tags==null||cats.Length!=a.Tags.Count) return;
         for(int i=0;i<cats.Length;i++) if(cats[i]!=0&&!map.ContainsKey(a.Tags[i].Drawable)) map[a.Tags[i].Drawable]=cats[i];
@@ -2163,6 +2182,10 @@ public sealed class JohnLook : Script {
             if(key.model==Profile.John){   // 1.6.6: saved categories came from the native's random list; the body is always there
                 var bu=JohnBodyLook();
                 var fixedLook=JohnSkin(outfit,bu!=null?BodyTag(bu.Outfit,BodiesUpper):null,bu!=null?BodyTag(bu.Outfit,BodiesLower):null,out string what);
+                if(HasBrokenJohnBody(fixedLook)){
+                    Log($"Last outfit {Path.GetFileName(path)} left on disk: the saved body pair failed in game. Using John's native preset.");
+                    return null;
+                }
                 cats=JohnCats(fixedLook);
                 if(what!=null){
                     try{ File.Copy(path,path+".before-166",true); Profile.Save(path,fixedLook); SaveCats(path,cats); }
@@ -2468,6 +2491,7 @@ public sealed class JohnLook : Script {
 
             var (current,cats)=CaptureCats(ped);
             if(current.Tags.Count!=count){ Gate($"look read {current.Tags.Count} of {count} pieces"); return; }
+            int clothesCount=NativeClothingPieces(model,cats);
             uint sig=Fingerprint(current);
             var known=LastLook(key);
             if(recoveringSadie&&restoreLook==null){
@@ -2482,12 +2506,12 @@ public sealed class JohnLook : Script {
                 SameAppearance(Clothing(current,cats),Clothing(known.Outfit,known.Categories));
             bool sameJohnInWardrobe=model==Profile.John&&ped==wardrobeEntryPed&&wardrobePreview==null;
             bool nativeSelection=ConfirmNativeSelection(outfitWindow,wardrobeModel==0||sameJohnInWardrobe,
-                ClothingPieces(cats)>0,known?.Categories!=null,sameClothes,now<nativeHashSelectionUntil);
+                clothesCount>0,known?.Categories!=null,sameClothes,now<nativeHashSelectionUntil);
             // 1.6.3: the saddlebag puts Arthur's outfit, head and body included, on PLAYER_THREE (20 XII: "Arthur", John's voice).
             // Co-op only ever dresses John with John's head, so Arthur's head on John after a stable change is the game dressing
             // us: a selection to keep (remembered as the last outfit), with John's face and body put back under the new clothes.
             uint wornHead=HeadOf(current,cats);
-            if(!nativeSelection&&DressedByGame(model,wornHead,resetOutfit,wardrobeModel,ClothingPieces(cats)>0,sameClothes,
+            if(!nativeSelection&&DressedByGame(model,wornHead,resetOutfit,wardrobeModel,clothesCount>0,sameClothes,
                    Status<bool>("MissionProbe","StoryMission"))&&
                sampleLook is WornLook seen&&SameAppearance(seen.Outfit,current)){
                 nativeSelection=true;
@@ -2529,7 +2553,7 @@ public sealed class JohnLook : Script {
             bool arthurOnOther=ArthurHead(HeadOf(current,cats))&&model!=Profile.Arthur;
             if(!arthurOnOther&&!TakesStoryClothes(model)){ foreignRedressAt=0; foreignRedresses=0; }
             if(model==Profile.OlderJack&&!arthurOnOther&&JackBeardStep(now,ped,current,sig))return;
-            if((!resetOutfit||known==null)&&(current.Tags.Count<5||ClothingPieces(cats)==0))return;
+            if((!resetOutfit||known==null)&&(current.Tags.Count<5||clothesCount==0))return;
             WornLook wardrobeClothes=null;
             if(wardrobeModel==model){
                 if(model==Profile.John&&wardrobePreview is WornLook preview&&wardrobeBaseline is Appearance beforeWardrobe&&
@@ -2550,6 +2574,7 @@ public sealed class JohnLook : Script {
             }
             if(foreignHead&&!TakesStoryClothes(model)&&ForeignOnCharacter(now,ped,model,preset))return;   // 1.6.5
             Appearance target=current;
+            bool nativeJohnFace=false;
             if(wardrobeClothes!=null){
                 var body=known?.Categories!=null?known:sample;
                 var face=ReadOrCaptureNativeFace(ped,current,cats);
@@ -2566,12 +2591,13 @@ public sealed class JohnLook : Script {
                 if(!cats.Contains(Head)){ Gate("John's look has no head piece the repair knows"); return; }
                 var face=ReadOrCaptureNativeFace(ped,current,cats);
                 target=JohnBody(current,cats,face,known?.Outfit??default,known?.Categories,false);   // 1.6.6 (was useSkin: a body mesh from other clothes)
+                nativeJohnFace=true;
             }else if(known!=null&&(foreignHead||(sameClothes&&(repairOutfit||outfitWindow))))target=known.Outfit;
             else if(foreignHead)return;
 
             if(model==Profile.OlderJack&&JohnLookTakesForeign(model))target=JackBeardLook(target,jackBeard);   // 1.6.5
             Dictionary<uint,uint> catOf=null;
-            if(model==Profile.John){
+            if(model==Profile.John&&!nativeJohnFace){
                 catOf=new Dictionary<uint,uint>();
                 AddCats(catOf,current,cats);
                 if(known!=null)AddCats(catOf,known.Outfit,known.Categories);
@@ -2596,6 +2622,16 @@ public sealed class JohnLook : Script {
             if(!reapply&&SameAppearance(current,target)){
                 Profile.Check(current);
                 RememberLook(key,sample);
+                return;
+            }
+            if(nativeJohnFace){
+                if(!SameAppearance(current,target))ApplyNativeJohnFace(ped,current,target);
+                if(appliedLooks.Count>64)appliedLooks.Clear();
+                appliedLooks.Add(Fingerprint(target));
+                sampleLook=null;
+                captureAfter=0;
+                scanAfter=now+650;
+                Log($"John face applied in place: outfit and body not rebuilt (ped {ped})");
                 return;
             }
             restoreLook=target;

@@ -105,6 +105,10 @@ static class DryTest {
         int Clothes(uint[] c)=>(int)jlT.GetMethod("ClothingPieces",SS).Invoke(null,new object[]{c});
         Check(Clothes(new[]{0x378AD10Cu,0x864B03AEu,Jo("bodies_upper"),Jo("bodies_lower"),0xDE72533Bu})==0,"a preset of head, hair, body and eyes only: no clothes (empty)");
         Check(Clothes(new[]{0x378AD10Cu,Jo("bodies_upper"),Jo("shirts_full"),Jo("pants"),Jo("boots")})==3,"shirt, pants, boots: three clothing pieces");
+        int NativeClothes(uint m,uint[] c)=>(int)jlT.GetMethod("NativeClothingPieces",SS).Invoke(null,new object[]{m,c});
+        var saddleCategories=new[]{0x378AD10Cu,0x864B03AEu,Jo("bodies_upper"),0u,0u};
+        Check(NativeClothes(0x00B69710u,saddleCategories)==2&&NativeClothes(0x0D7114C9u,saddleCategories)==0,
+              "unknown garment tags count in John's saddlebag capture only");
         GuiTests(asm,tabs,Rows,State);
     }
 
@@ -437,6 +441,8 @@ static class DryTest {
         Check(again2.Tags.Count==7&&w3==null,"John's skin twice changes nothing");
         var jcats=(uint[])jl.GetMethod("JohnCats",S).Invoke(null,new object[]{saddle});
         Check(jcats[1]==0&&jcats[2]==Up&&jcats[3]==Low&&jcats[4]==0,"John's categories: an unknown garment is never a face part (02:12: the coat was taken as a head)");
+        bool BrokenBody(Appearance a)=>(bool)jl.GetMethod("HasBrokenJohnBody",S).Invoke(null,new object[]{a});
+        Check(BrokenBody(skinned)&&!BrokenBody(filled),"skip the failed 1.6.6 upper/lower pair on a saved John outfit");
         int Health(int s,int max,int now)=>(int)jl.GetMethod("RestoredHealth",S).Invoke(null,new object[]{s,max,now});
         Check(Health(150,200,100)==150&&Health(300,200,100)==200&&Health(-1,200,100)==100&&Health(150,0,100)==150,
               "health after a model change: the old value, never above the new ped's maximum");
