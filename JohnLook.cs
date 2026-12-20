@@ -454,6 +454,7 @@ public sealed class JohnLook : Script {
         Tick+=WeaponTick;          // 1.6.5
         Tick+=CompanionScaleTick;  // 1.6.5
         Tick+=AbilityTick;         // 1.6.6
+        if(PerCharacterWalkEnabled) Tick+=CharacterWalkTick;
         Tick+=PresetCheckTick;
         repairOnHorse=!ReadIni("Repair","OnHorse","Yes").StartsWith("n",StringComparison.OrdinalIgnoreCase);
         foreignMode=ReadIni("Companion","Foreign","Online");
@@ -952,6 +953,61 @@ public sealed class JohnLook : Script {
     // twice more (+2.5 s, +4 s: game scripts can switch them off after the swap). Logged each time.
     // Full bars and fortification belong to the same inventory across explicit Play As requests.
     // Never use a previous life or an unrelated story transition as a source of bonuses.
+    // Optional locomotion override for testing JMAO with John and Arthur in the same game.
+    // The local animation assets still determine what each archetype actually looks like.
+    static readonly bool PerCharacterWalkEnabled=ReadIni("Walk","Enabled","No").Equals("Yes",StringComparison.OrdinalIgnoreCase);
+    static readonly string JohnArchetype=ReadIni("Walk","John","cowboy_e");
+    static readonly string ArthurArchetype=ReadIni("Walk","Arthur",PartnerWalk.ArthurDefault);
+    int walkPed;
+    string walkWanted;
+    long walkCheckAt, walkDeadline;
+    bool walkApplied;
+
+    void CharacterWalkTick(object sender,EventArgs e)
+    {
+        long now=Environment.TickCount64;
+        if(now<walkCheckAt) return;
+        walkCheckAt=now+250;
+        try
+        {
+            int ped=PLAYER.PLAYER_PED_ID();
+            if(ped==0||!CanRepair(ped)||!PED.IS_PED_ON_FOOT(ped)) return;
+            uint model=ENTITY.GET_ENTITY_MODEL(ped);
+            string wanted=PartnerWalk.For(model,ArthurArchetype,JohnArchetype,"");
+            if(ped!=walkPed||wanted!=walkWanted)
+            {
+                if(walkApplied&&ped==walkPed)
+                    PED._CLEAR_PED_DESIRED_LOCO_FOR_MODEL(ped);
+                walkPed=ped;
+                walkWanted=wanted;
+                walkApplied=false;
+                walkDeadline=now+6000;
+                if(wanted==null) return;
+                PED._REQUEST_MOTION_TYPE_ASSET(Profile.Joaat(wanted),ped);
+                Log($"Walk: requested {wanted} for model {model:X8}");
+                return;
+            }
+            if(walkApplied||wanted==null||walkDeadline==0) return;
+            if(PED.HAS_MOTION_TYPE_ASSET_LOADED(Profile.Joaat(wanted),ped))
+            {
+                PED._SET_PED_DESIRED_LOCO_FOR_MODEL(ped,wanted);
+                walkApplied=true;
+                Log($"Walk: applied {wanted} to model {model:X8}");
+            }
+            else if(now>=walkDeadline)
+            {
+                walkDeadline=0;
+                Log($"Walk: {wanted} did not load for model {model:X8}; kept the existing walk");
+            }
+        }
+        catch(Exception ex) when(Recoverable(ex))
+        {
+            walkDeadline=0;
+            walkCheckAt=now+5000;
+            Log("Walk: "+ex.GetBaseException().Message);
+        }
+    }
+
     int previousMax;
     float previousStamina;
     readonly float[] goldCore=new float[3], goldBar=new float[3];
