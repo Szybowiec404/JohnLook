@@ -441,8 +441,11 @@ static class DryTest {
         Check(again2.Tags.Count==7&&w3==null,"John's skin twice changes nothing");
         var jcats=(uint[])jl.GetMethod("JohnCats",S).Invoke(null,new object[]{saddle});
         Check(jcats[1]==0&&jcats[2]==Up&&jcats[3]==Low&&jcats[4]==0,"John's categories: an unknown garment is never a face part (02:12: the coat was taken as a head)");
-        bool BrokenBody(Appearance a)=>(bool)jl.GetMethod("HasBrokenJohnBody",S).Invoke(null,new object[]{a});
-        Check(BrokenBody(skinned)&&!BrokenBody(filled),"skip the failed 1.6.6 upper/lower pair on a saved John outfit");
+        bool BadMigration(Appearance a,Appearance previous)=>(bool)jl.GetMethod("IsBadJohnMigration",S).Invoke(null,new object[]{a,previous});
+        var oldJohn=new Appearance{Model=skinned.Model,Tags=skinned.Tags.Where(t=>BodyCatOf(t)!=Low).ToList()};
+        var newJohn=new Appearance{Model=skinned.Model,Tags=skinned.Tags.Concat(new[]{T(0xB1C7BF91u)}).ToList()};
+        Check(BadMigration(skinned,oldJohn)&&!BadMigration(newJohn,oldJohn),
+              "skip the incomplete migration but accept a later saddlebag outfit using the same body meshes");
         int Health(int s,int max,int now)=>(int)jl.GetMethod("RestoredHealth",S).Invoke(null,new object[]{s,max,now});
         Check(Health(150,200,100)==150&&Health(300,200,100)==200&&Health(-1,200,100)==100&&Health(150,0,100)==150,
               "health after a model change: the old value, never above the new ped's maximum");

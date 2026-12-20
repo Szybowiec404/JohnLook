@@ -457,7 +457,7 @@ public sealed class JohnLook : Script {
         Tick+=TabTick;
         Tick+=GuiTick;   // 1.5.14 graphic panel: draws and reads the pad only while it is open
         Profile.Trace=Log;
-        Log($"JohnLook 1.6.7 preview / gui={(gui?"Graphic":"List")} / menu={menuKey} alt={altMenuKey} pad={(padMenu?padName:"off")} / Ctrl+PageDown or Ctrl+PageUp / Ctrl+F8 capture, Shift+F8 apply, Ctrl+Shift+F8 undo");
+        Log($"JohnLook 1.6.8 preview / gui={(gui?"Graphic":"List")} / menu={menuKey} alt={altMenuKey} pad={(padMenu?padName:"off")} / Ctrl+PageDown or Ctrl+PageUp / Ctrl+F8 capture, Shift+F8 apply, Ctrl+Shift+F8 undo");
         CheckCoopContract(Environment.TickCount64);
         try { Profile.TrimLegacyBackups(Root); }
         catch(Exception ex) when(Recoverable(ex)){ Log("Backup cleanup: "+ex.GetBaseException().Message); }
@@ -2111,10 +2111,13 @@ public sealed class JohnLook : Script {
         return b;
     }
     static MetaTag? BodyTag(Appearance a,uint cat){ foreach(var t in a.Tags) if(BodyCat(t)==cat) return t; return null; }
-    // The exact surrogate pair reconstructed in 1.6.6 still rendered with
-    // holes. Keep that saved file, but start from the game's native preset.
-    static bool HasBrokenJohnBody(Appearance a)=>a.Model==Profile.John&&
-        a.Tags.Any(t=>t.Drawable==0xAF8D1F43u)&&a.Tags.Any(t=>t.Drawable==PlayerLowerMesh);
+    static bool HasCompleteJohnBody(Appearance a)=>BodyTag(a,BodiesUpper).HasValue&&BodyTag(a,BodiesLower).HasValue;
+    // The surrogate pair is also present in good saddlebag captures. Only
+    // reject a 1.6.6 reconstruction of the same original, incomplete outfit.
+    static bool IsBadJohnMigration(Appearance candidate,Appearance original)=>candidate.Model==Profile.John&&
+        original.Model==Profile.John&&!BodyTag(original,BodiesLower).HasValue&&
+        candidate.Tags.Any(t=>t.Drawable==0xAF8D1F43u)&&candidate.Tags.Any(t=>t.Drawable==PlayerLowerMesh)&&
+        SameAppearance(Clothing(candidate,JohnCats(candidate)),Clothing(original,JohnCats(original)));
     static void AddCats(Dictionary<uint,uint> map,Appearance a,uint[] cats){
         if(cats==null||a.Tags==null||cats.Length!=a.Tags.Count) return;
         for(int i=0;i<cats.Length;i++) if(cats[i]!=0&&!map.ContainsKey(a.Tags[i].Drawable)) map[a.Tags[i].Drawable]=cats[i];
@@ -2181,8 +2184,16 @@ public sealed class JohnLook : Script {
             catch(Exception ex) when(Recoverable(ex)){ Log($"Last outfit categories ignored: {ex.GetBaseException().Message}"); }
             if(key.model==Profile.John){   // 1.6.6: saved categories came from the native's random list; the body is always there
                 var bu=JohnBodyLook();
-                var fixedLook=JohnSkin(outfit,bu!=null?BodyTag(bu.Outfit,BodiesUpper):null,bu!=null?BodyTag(bu.Outfit,BodiesLower):null,out string what);
-                if(HasBrokenJohnBody(fixedLook)){
+                string what=null;
+                var fixedLook=HasCompleteJohnBody(outfit)?outfit:
+                    JohnSkin(outfit,bu!=null?BodyTag(bu.Outfit,BodiesUpper):null,bu!=null?BodyTag(bu.Outfit,BodiesLower):null,out what);
+                var legacy=path+".before-166";
+                bool failedMigration=false;
+                if(File.Exists(legacy)){
+                    try{ failedMigration=IsBadJohnMigration(fixedLook,Profile.Read(legacy)); }
+                    catch(Exception ex) when(Recoverable(ex)){ Log($"Old John outfit backup ignored: {ex.GetBaseException().Message}"); }
+                }
+                if(failedMigration){
                     Log($"Last outfit {Path.GetFileName(path)} left on disk: the saved body pair failed in game. Using John's native preset.");
                     return null;
                 }
@@ -2575,6 +2586,7 @@ public sealed class JohnLook : Script {
             if(foreignHead&&!TakesStoryClothes(model)&&ForeignOnCharacter(now,ped,model,preset))return;   // 1.6.5
             Appearance target=current;
             bool nativeJohnFace=false;
+            bool useSavedJohnBody=false;
             if(wardrobeClothes!=null){
                 var body=known?.Categories!=null?known:sample;
                 var face=ReadOrCaptureNativeFace(ped,current,cats);
@@ -2582,6 +2594,7 @@ public sealed class JohnLook : Script {
                 nativeSelection=true;
             }else if(resetOutfit&&known!=null&&!nativeSelection){
                 target=known.Outfit;
+                useSavedJohnBody=model==Profile.John&&HasCompleteJohnBody(target);
                 // A cached full outfit can predate the selected hair and beard or even carry an NPC head.
                 if(model==Profile.John&&TryStoredFace(out var activeFace)){
                     try{ target=JohnWithActiveFace(target,known.Categories,activeFace); }
@@ -2607,9 +2620,10 @@ public sealed class JohnLook : Script {
                 MetaTag? learnedUp=storedBody!=null?BodyTag(storedBody.Outfit,BodiesUpper):null;
                 MetaTag? learnedLow=storedBody!=null?BodyTag(storedBody.Outfit,BodiesLower):null;
                 if(storedBody==null&&!johnBodyMissingSaid){ johnBodyMissingSaid=true; Log("John body: none learned yet; the built-in John skin and player lower body are used"); }
-                var withBody=JohnSkin(target,learnedUp,learnedLow,out string bodyWhat);
-                if(bodyWhat!=null)Log("John body under the look: "+bodyWhat);
-                target=withBody;
+                if(!useSavedJohnBody){
+                    target=JohnSkin(target,learnedUp,learnedLow,out string bodyWhat);
+                    if(bodyWhat!=null)Log("John body under the look: "+bodyWhat);
+                }
                 foreach(var t in target.Tags){ uint bc=BodyCat(t); if(bc!=0)catOf[t.Drawable]=bc; }
             }
 

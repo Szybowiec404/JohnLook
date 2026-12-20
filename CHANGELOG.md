@@ -1,5 +1,8 @@
 # JohnLook changelog
 
+## 1.6.8 Preview
+- Restore complete saved John outfits with their original body components. A failed 1.6.6 conversion and a working saddlebag capture can use the same mesh pair.
+
 ## 1.6.7 Preview
 - Detect John's game outfit changes even when his garments have no reliable category.
 - Put John's face back on his current native outfit without resetting the body's components.
