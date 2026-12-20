@@ -348,6 +348,32 @@ static class DryTest {
             (string)jl.GetMethod("ChangeLine",S).Invoke(null,new object[]{a,b,m0,m,p0,p,c0,c,h0,h,w0,w});
         Check(Change(1,2,0x0D7114C9u,0x00B69710u,-1,0,false,false,false,true,false,false)=="Change: ped 1->2, model 0D7114C9->00B69710, preset 0->1, mounted",
               "change line names ped, model, preset and mount events");
+        // 1.6.5: John's own body under every look (20 XII 01:40: saddlebag looks with no bodies_upper/lower, holes).
+        const uint Up=0x0B3966C9u, Low=0x823687F5u, HeadCat=0x378AD10Cu, Cloth=0x2026C46Du;
+        MetaTag T(uint d)=>new MetaTag{Drawable=d,Albedo=d^1,Normal=d^2,Material=d^3};
+        Appearance Look(params uint[] d)=>new Appearance{Model=0x00B69710u,Tags=d.Select(T).ToList()};
+        var bodyLook=Look(0xC266C5FAu,0x11u,0x12u,0x13u,0xB1u,0xB2u);
+        var bodyCats=new uint[]{HeadCat,Cloth,Cloth,Cloth,Up,Low};
+        Appearance WithBody(Appearance target,Dictionary<uint,uint> catOf,out int replaced){
+            var args=new object[]{target,catOf,bodyLook,bodyCats,0};
+            var r=(Appearance)jl.GetMethod("WithJohnBody",S).Invoke(null,args); replaced=(int)args[4]; return r;
+        }
+        var cat=new Dictionary<uint,uint>{{0xC266C5FAu,HeadCat},{0xA1u,Up},{0xA2u,Low},{0xB1u,Up},{0xB2u,Low}};
+        var noBody=Look(0xC266C5FAu,0x21u,0x22u,0x23u,0x24u,0x25u);
+        var fixedNoBody=WithBody(noBody,cat,out int r0);
+        Check(r0==0&&fixedNoBody.Tags.Count==8&&fixedNoBody.Tags.Any(t=>t.Drawable==0xB1u)&&fixedNoBody.Tags.Any(t=>t.Drawable==0xB2u),
+              "a saddlebag look without a body gets John's upper and lower body");
+        var arthurBody=Look(0xC266C5FAu,0x21u,0x22u,0x23u,0x24u,0xA1u,0xA2u);
+        var fixedArthur=WithBody(arthurBody,cat,out int r1);
+        Check(r1==2&&fixedArthur.Tags.Count==7&&!fixedArthur.Tags.Any(t=>t.Drawable==0xA1u||t.Drawable==0xA2u)&&fixedArthur.Tags.Count(t=>t.Drawable==0xB1u||t.Drawable==0xB2u)==2,
+              "another body (Arthur's) is replaced by John's, never doubled");
+        var again=WithBody(fixedArthur,cat,out int r2);
+        Check(r2==2&&again.Tags.Count==7,"putting John's body on twice changes nothing");
+        bool Source(uint model,uint head,uint[] cs)=>(bool)jl.GetMethod("BodySource",S).Invoke(null,new object[]{model,head,cs});
+        Check(Source(0x00B69710u,0xC266C5FAu,bodyCats)&&!Source(0x00B69710u,0x5053A360u,bodyCats)&&
+              !Source(0x00B69710u,0xC266C5FAu,new uint[]{HeadCat,Cloth,Up})&&!Source(0x0D7114C9u,0xC266C5FAu,bodyCats)&&
+              !Source(0x00B69710u,0xC266C5FAu,new uint[]{HeadCat,Up,Up,Low}),
+              "John's body is learned only from PLAYER_THREE with John's head and exactly one upper and one lower body");
         // Jack (~14), PM 20 XII: player_jack, scale 0.96 for that model only, native outfit variants, never John's head.
         uint jack=(uint)jl.Assembly.GetType("Piec.Profile").GetField("OlderJack").GetValue(null);
         bool JackScale(uint m)=>(bool)jl.GetMethod("JackScaleCandidate",S).Invoke(null,new object[]{m,true,true});

@@ -424,7 +424,7 @@ public sealed class JohnLook : Script {
         Tick+=TabTick;
         Tick+=GuiTick;   // 1.5.14 graphic panel: draws and reads the pad only while it is open
         Profile.Trace=Log;
-        Log($"JohnLook 1.6.4 preview / gui={(gui?"Graphic":"List")} / menu={menuKey} alt={altMenuKey} pad={(padMenu?padName:"off")} / Ctrl+PageDown or Ctrl+PageUp / Ctrl+F8 capture, Shift+F8 apply, Ctrl+Shift+F8 undo");
+        Log($"JohnLook 1.6.5 preview / gui={(gui?"Graphic":"List")} / menu={menuKey} alt={altMenuKey} pad={(padMenu?padName:"off")} / Ctrl+PageDown or Ctrl+PageUp / Ctrl+F8 capture, Shift+F8 apply, Ctrl+Shift+F8 undo");
         CheckCoopContract(Environment.TickCount64);
         try { Profile.TrimLegacyBackups(Root); }
         catch(Exception ex) when(Recoverable(ex)){ Log("Backup cleanup: "+ex.GetBaseException().Message); }
@@ -1652,6 +1652,75 @@ public sealed class JohnLook : Script {
     }
     static Appearance JohnWithActiveFace(Appearance outfit,uint[] categories,Appearance face)=>
         categories==null?WithFace(outfit,face):JohnBody(outfit,categories,face,default,null,false);
+
+    // ---- 1.6.5: John's own body (20 XII 01:40: holes in legs and belly after saddlebag outfits, saved looks with no
+    // bodies_upper/bodies_lower at all). The saddlebag outfit has no John body; the reference look it was merged with had
+    // lost it too. JohnLook now learns the body from a stable look with John's own head (Co-op's preset after loading, a
+    // slot, the wardrobe), keeps it in JohnBody.look (+ .cats, the whole look: the file format wants 5+ pieces), and every
+    // look it puts on John gets exactly that upper and lower body.
+    static readonly string JohnBodyPath=Path.Combine(Root,"JohnBody.look");
+    static bool IsBody(uint cat)=>cat==BodiesUpper||cat==BodiesLower;
+    // The body pieces of a look: one upper and one lower, else nothing.
+    static List<int> BodyIndexes(uint[] cats){
+        var r=new List<int>(); int up=0, low=0;
+        for(int i=0;i<cats.Length;i++){ if(cats[i]==BodiesUpper){up++;r.Add(i);} else if(cats[i]==BodiesLower){low++;r.Add(i);} }
+        return up==1&&low==1?r:new List<int>();
+    }
+    // A look John's body can be learned from: PLAYER_THREE with John's own head and one upper and one lower body.
+    static bool BodySource(uint model,uint head,uint[] cats)=>model==Profile.John&&AnyJohn(head)&&BodyIndexes(cats).Count==2;
+    // target with every body piece (by the categories known for its drawables) replaced by the stored body's two pieces.
+    static Appearance WithJohnBody(Appearance target,Dictionary<uint,uint> catOf,Appearance body,uint[] bodyCats,out int replaced){
+        replaced=0;
+        var idx=BodyIndexes(bodyCats);
+        if(idx.Count!=2) return target;
+        var b=new Appearance{Model=target.Model,Tags=new()};
+        foreach(var t in target.Tags){
+            uint c=catOf!=null&&catOf.TryGetValue(t.Drawable,out uint k)?k:Known(t.Drawable);
+            if(IsBody(c)){ replaced++; continue; }
+            b.Tags.Add(t);
+        }
+        foreach(int i in idx) b.Tags.Add(body.Tags[i]);
+        Profile.Check(b);
+        return b;
+    }
+    static void AddCats(Dictionary<uint,uint> map,Appearance a,uint[] cats){
+        if(cats==null||a.Tags==null||cats.Length!=a.Tags.Count) return;
+        for(int i=0;i<cats.Length;i++) if(cats[i]!=0&&!map.ContainsKey(a.Tags[i].Drawable)) map[a.Tags[i].Drawable]=cats[i];
+    }
+    WornLook johnBody; bool johnBodyRead, johnBodyMissingSaid;
+    readonly HashSet<uint> appliedLooks=new();
+    WornLook JohnBodyLook(){
+        if(johnBodyRead) return johnBody;
+        johnBodyRead=true;
+        try{
+            if(!File.Exists(JohnBodyPath)){ Log("John body: none learned yet (JohnBody.look)"); return null; }
+            var a=Profile.Read(JohnBodyPath); var c=ReadCats(JohnBodyPath);
+            if(a.Model!=Profile.John||c.Length!=a.Tags.Count||BodyIndexes(c).Count!=2) throw new InvalidDataException("no John body in it");
+            johnBody=new WornLook(a,c);
+            Log($"John body loaded: JohnBody.look ID={a.Signature():X8}");
+        }catch(Exception ex) when(Recoverable(ex)){ Log("John body ignored: "+ex.GetBaseException().Message); }
+        return johnBody;
+    }
+    void LearnJohnBody(uint model,Appearance current,uint[] cats){
+        if(!BodySource(model,HeadOf(current,cats),cats)) return;
+        var have=JohnBodyLook();
+        var idx=BodyIndexes(cats);
+        if(have!=null){
+            var hi=BodyIndexes(have.Categories);
+            bool same=hi.Count==2;
+            for(int k=0;same&&k<2;k++){
+                bool found=false;
+                foreach(int j in hi) found|=have.Categories[j]==cats[idx[k]]&&SameTag(have.Outfit.Tags[j],current.Tags[idx[k]]);
+                same=found;
+            }
+            if(same) return;
+        }
+        try{
+            Profile.Save(JohnBodyPath,current); SaveCats(JohnBodyPath,cats);
+            johnBody=new WornLook(current,cats); johnBodyRead=true;
+            Log($"John body learned: pieces {current.Tags[idx[0]].Drawable:X8} and {current.Tags[idx[1]].Drawable:X8} (head {HeadOf(current,cats):X8})");
+        }catch(Exception ex) when(Recoverable(ex)){ Log("John body not saved: "+ex.GetBaseException().Message); }
+    }
     void SelectLook(uint model,int preset){
         var key=(model,preset);
         wornLooks.Remove(key);
@@ -2021,6 +2090,7 @@ public sealed class JohnLook : Script {
             var sample=new WornLook(current,cats);
             sampleLook=sample;
             if(previous==null||!SameAppearance(previous.Outfit,current))return;
+            if(model==Profile.John&&!appliedLooks.Contains(sig))LearnJohnBody(model,current,cats);   // never from a look JohnLook put on
             if((!resetOutfit||known==null)&&(current.Tags.Count<5||ClothingPieces(cats)==0))return;
             WornLook wardrobeClothes=null;
             if(wardrobeModel==model){
@@ -2061,6 +2131,24 @@ public sealed class JohnLook : Script {
             }else if(known!=null&&(foreignHead||(sameClothes&&(repairOutfit||outfitWindow))))target=known.Outfit;
             else if(foreignHead)return;
 
+            Dictionary<uint,uint> catOf=null;
+            if(model==Profile.John){
+                catOf=new Dictionary<uint,uint>();
+                AddCats(catOf,current,cats);
+                if(known!=null)AddCats(catOf,known.Outfit,known.Categories);
+                if(wardrobeClothes!=null)AddCats(catOf,wardrobeClothes.Outfit,wardrobeClothes.Categories);
+                var storedBody=JohnBodyLook();
+                if(storedBody!=null){
+                    AddCats(catOf,storedBody.Outfit,storedBody.Categories);
+                    var withBody=WithJohnBody(target,catOf,storedBody.Outfit,storedBody.Categories,out int replaced);
+                    if(!SameAppearance(withBody,target))Log($"John body put under the look: {replaced} body piece(s) out, John's 2 from JohnBody.look in");
+                    target=withBody;
+                }else if(!johnBodyMissingSaid){
+                    johnBodyMissingSaid=true;
+                    Log("John body unknown: no stable look with John's own head and body seen yet; the look goes on as it is");
+                }
+            }
+
             if(nativeSelection){
                 Log($"Outfit selection seen on {model:X8} preset {preset+1} ({(wardrobeClothes!=null?"wardrobe":now<nativeHashSelectionUntil?"outfit hash changed":outfitWindow?"wheel, wardrobe or hash window":"game outfit on John")}); it becomes the last outfit once it settles");
                 selectedLook=key; nativeOutfitUntil=nativeHashSelectionUntil=0;
@@ -2077,7 +2165,13 @@ public sealed class JohnLook : Script {
             restoreUntil=now+3200;
             scanAfter=now+600;
             Apply(ped,target);
-            Log($"Full look applied: ped={ped}, model={model:X8}, preset={preset+1}, mounted={onHorse}, pieces={target.Tags.Count}");
+            if(appliedLooks.Count>64)appliedLooks.Clear();
+            appliedLooks.Add(Fingerprint(target));
+            Log($"Full look applied: ped={ped}, model={model:X8}, preset={preset+1}, mounted={onHorse}, pieces={target.Tags.Count} (was {current.Tags.Count})");
+            if(catOf!=null){   // 1.6.5: every piece with its category, before and after (bodies 0B3966C9 / 823687F5)
+                for(int i=0;i<cats.Length;i++)Log(TagLine("before",cats[i],current.Tags[i]));
+                foreach(var t in target.Tags)Log(TagLine("after",catOf.TryGetValue(t.Drawable,out uint c)?c:Known(t.Drawable),t));
+            }
         }catch(Exception ex) when(Recoverable(ex)){
             scanAfter=now+1500;sampleLook=null;
             Log("Auto wait "+ex.GetBaseException().Message);

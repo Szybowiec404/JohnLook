@@ -1,5 +1,10 @@
 # JohnLook changelog
 
+## 1.6.5 Preview (20 XII 01:40 test: holes in John's legs and belly after saddlebag outfits)
+- The saved looks from that test have no `bodies_upper` (0B3966C9) or `bodies_lower` (823687F5) at all. The saddlebag outfit carries no John body, and the reference look JohnLook merged it with had lost it too.
+- JohnLook learns John's body from a stable look with John's own head and exactly one upper and one lower body (Co-op's preset after loading, a slot, the wardrobe), never from a look it put on itself. It keeps that look in `JohnBody.look` (+ `.cats`). Every look it puts on John gets exactly that upper and lower body, replacing any other (Arthur's) and filling in a missing one. This also covers a restored last outfit saved without a body.
+- The log lists every piece with its category before and after each full look (`TAG before` / `TAG after`), plus `John body learned / loaded / put under the look / unknown`.
+
 ## 1.6.4 Preview (20 XII 01:25 test: Appear as empty, menu not drawn)
 - Root cause of the silent repair, the stuck menu flag and the invisible menu since 1.6.0: Co-op's loader reads JohnLook.dll's types before RDR2Coop.dll is loaded (name order, `GetTypes()` at once). 1.6.0's `WornLook` held an `Appearance` struct field, so RDR2Coop resolved early and a second copy with its own statics loaded. JohnLook read that copy (`Swapped` false, `AppearAs` empty) and opened its menu in a `PickList` that nothing draws.
 - No JohnLook field holds a Co-op struct any more (`WornLook` boxes its outfit; wardrobe and Arthur checks use loops instead of capturing lambdas). The dry test loads JohnLook.dll into a probe context and fails if its types ask for RDR2Coop. At startup the log says whether JohnLook sees one Co-op in its own load context, or warns about a second copy.
