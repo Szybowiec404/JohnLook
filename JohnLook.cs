@@ -5,6 +5,7 @@ using System.Globalization;
 using System.Linq;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Windows.Forms;
 using RDR2;
@@ -129,6 +130,9 @@ internal sealed class MenuState {
     public string Foreign="Online";             // Charles/Sadie in clothes not their own: Online | Body | Off
     public bool Graphic;                       // 1.5.14: [Controls] Gui=Graphic (drawn panel) or List (Co-op's list)
     public bool OlderJackAvailable;
+    public int Preset=-1;                      // 1.6.5: the worn Co-op preset (0-based), -1 unknown
+    public bool ForeignLook;                   // 1.6.5: the worn character has Arthur's head on (saddlebag): "now" says so
+    public int JackBeard;                      // 1.6.5: 0 none (young, default), 1 moustache, 2 lighter moustache (player_jack.ymt)
 }
 internal static class MenuTabs {
     public static readonly string[] Names={"Character","Outfits","Hair","Settings"};
@@ -136,12 +140,31 @@ internal static class MenuTabs {
         (Who.Arthur,"Arthur","PLAYER_ZERO"),(Who.John,"John","PLAYER_THREE"),(Who.Charles,"Charles","CS_charlessmith"),
         (Who.Sadie,"Sadie","CS_mrsadler"),(Who.OnlineMan,"Online man","mp_male"),(Who.OnlineWoman,"Online woman","mp_female"),
         (Who.Hosea,"Hosea","CS_hoseamatthews"),(Who.Javier,"Javier","CS_javierescuella"),(Who.Dutch,"Dutch","CS_dutch"),
-        (Who.Abigail,"Abigail","CS_abigailroberts"),(Who.Jack,"Jack","CS_jackmarston_teen"),
+        (Who.Abigail,"Abigail","CS_abigailroberts"),   // 1.6.5: the epilogue boy Jack (CS_jackmarston_teen) is gone, Jack (~14) stays
         (Who.OlderJack,"Jack (~14)",Profile.OlderJackModelName)};
     static readonly Dictionary<uint,Who> CharacterModels=Characters.ToDictionary(c=>Profile.Joaat(c.model),c=>c.who);
     public static Who CharacterOf(uint model)=>CharacterModels.TryGetValue(model,out var who)?who:Who.Other;
-    public static bool StoryPresetCharacter(Who who)=>who is Who.Hosea or Who.Javier or Who.Dutch or Who.Abigail or Who.Jack or Who.OlderJack;
+    public static bool StoryPresetCharacter(Who who)=>who is Who.Hosea or Who.Javier or Who.Dutch or Who.Abigail or Who.OlderJack;
     public static bool ShowCharacter(Who who,bool olderJackAvailable)=>who!=Who.OlderJack||olderJackAvailable;
+    // 1.6.5 Jack (~14): the 14 outfits of player_jack.ymt (JackMarston-1914 2.0) in file order. Only rancher_teen (13) has the
+    // young head (cs_mp_seth, its own face shape and scale 0.97), short hair and no moustache: the mod page's young Jack in the
+    // grey vest and rolled-up shirt (00-PM/img/jack-14-wzor.png). It is the default and listed first. The other 13 carry the
+    // moustache mp_stache_mr1_lbt_009: JohnLook takes it off unless Hair > Jack picks one (JackBeards).
+    public static readonly string[] JackOutfits={"Default","One eye","Elegant suit","Cattle rustler","Old poncho","Reyes rebels",
+        "US Army","US law","Old duster","Legend","FBI","Rancher","Rancher teen","Legend east"};
+    public static readonly string[] JackBeards={"clean shaven (young, default)","moustache","moustache, lighter"};
+    public const int JackTeenPreset=12;
+    public static List<int> JackOrder(int count,ISet<int> empty){
+        var l=UsablePresets(count,empty);
+        if(l.Remove(JackTeenPreset)) l.Insert(0,JackTeenPreset);
+        return l;
+    }
+    public static string JackOutfitLabel(int i,int worn){
+        string name=i<JackOutfits.Length?JackOutfits[i]:"Outfit";
+        string label=i==JackTeenPreset?$"Outfit {i+1}: {name} (young, default)":$"Outfit {i+1}: {name}";
+        return i==worn?label+" (now)":label;
+    }
+    public static int ParseBeard(string v)=>int.TryParse((v??"").Trim(),out int n)&&n>=0&&n<JackBeards.Length?n:0;
     public static readonly string[] PadMenus={"DpadDown","RBDown","Select","L3R3","No"};
     // 1.6.3: D-pad down alone also opens the game's radar menu (20 XII: the game slowed down). New ini files get RB+D-pad down;
     // an existing DpadDown is kept and only gets a hint in the log.
@@ -167,7 +190,7 @@ internal static class MenuTabs {
         case 0:
             foreach(var c in Characters)
                 if(ShowCharacter(c.who,s.OlderJackAvailable))
-                    r.Add(($"Play as {c.label}{(c.who==s.Who?" (now)":"")}","play:"+c.model));
+                    r.Add(($"Play as {c.label}{(c.who==s.Who?(s.ForeignLook&&c.who!=Who.Arthur?" (now, in Arthur's clothes: select to fix)":" (now)"):"")}","play:"+c.model));
             if(s.Who==Who.OnlineMan||s.Who==Who.OnlineWoman){
                 string n=Companion(s.Who);
                 if(!s.FaceCaptured) r.Add(($"Be {n}: face not captured yet (Play as {n}, Outfits > Capture face)","note"));
@@ -194,11 +217,17 @@ internal static class MenuTabs {
                 }
             } else if(s.Who==Who.OnlineMan||s.Who==Who.OnlineWoman){
                 r.Add(("Online clothes: F10 > Character, piece by piece","note"));
+            } else if(s.Who==Who.OlderJack&&s.Presets>0){
+                foreach(int i in JackOrder(s.Presets,s.EmptyPresets)) r.Add((JackOutfitLabel(i,s.Preset),"preset:"+i));
             } else if(UsablePresets(s.Presets,s.EmptyPresets).Count>0){
                 foreach(int i in UsablePresets(s.Presets,s.EmptyPresets)) r.Add(($"Outfit {i+1} of {s.Presets}","preset:"+i));
             } else r.Add((s.Who==Who.Arthur?"Arthur dresses at the camp wardrobe":"No outfits for this character","note"));
             break;
         case 2:
+            if(s.Who==Who.OlderJack){
+                for(int i=0;i<JackBeards.Length;i++) r.Add(($"Jack: {JackBeards[i]}{(i==s.JackBeard?" (now)":"")}","jbeard:"+i));
+                break;
+            }
             if(!john){ r.Add(("Hair & beard styles are John's (Play as John)","note")); break; }
             for(int i=1;i<=3;i++){
                 string mark=i==s.StyleSlot?" (selected)":"";
@@ -210,7 +239,7 @@ internal static class MenuTabs {
         default:
             r.Add(($"Automatic face repair (John): {(s.Auto?"On":"Off")}","auto"));
             r.Add(($"Automatic companion face (Online): {(s.CompanionAuto?"On":"Off")}","cauto"));
-            r.Add(($"Companion skin on the Online body: {(s.CompanionBody?"On":"Off")} (experimental)","cskin"));
+            r.Add(($"Companion skin on the Online body: {(s.CompanionBody?"On":"Off")} (Sadie; Charles always has his)","cskin"));
             r.Add(($"Controller shortcut: {s.Pad}","pad"));
             r.Add(($"Charles/Sadie in Arthur's clothes: {ForeignLabel(s.Foreign)}","foreign"));
             r.Add(($"Menu style: {(s.Graphic?"Graphic":"List")}","gui"));
@@ -223,7 +252,7 @@ internal static class MenuTabs {
         1=>s.Who==Who.John?"Slots 1 and 2 are protected while playing co-op. B/Esc closes."
           :s.Who==Who.Charles||s.Who==Who.Sadie?"Change clothes with F10 > Appear as outfits, then save. B/Esc closes."
           :"B/Esc closes.",
-        2=>s.Who==Who.John?"Stand on foot as John. B/Esc closes.":"B/Esc closes.",
+        2=>s.Who==Who.John?"Stand on foot as John. B/Esc closes.":s.Who==Who.OlderJack?"Goes on every Jack outfit. B/Esc closes.":"B/Esc closes.",
         _=>"Saved for this session; the controller shortcut and the menu style are saved to JohnLook.ini. B/Esc closes."};
     public static string NextPad(string current){
         int i=Array.FindIndex(PadMenus,p=>p.Equals(current,StringComparison.OrdinalIgnoreCase));
@@ -417,6 +446,8 @@ public sealed class JohnLook : Script {
         Tick+=JackScaleTick;
         Tick+=CompanionTick;
         Tick+=ForeignTick;
+        Tick+=WeaponTick;          // 1.6.5
+        Tick+=CompanionScaleTick;  // 1.6.5
         Tick+=PresetCheckTick;
         repairOnHorse=!ReadIni("Repair","OnHorse","Yes").StartsWith("n",StringComparison.OrdinalIgnoreCase);
         foreignMode=ReadIni("Companion","Foreign","Online");
@@ -500,28 +531,73 @@ public sealed class JohnLook : Script {
     // In play the D-pad reads as the game's own inputs, not the front-end ones (1812c: D-pad down never arrived).
     const uint RevealHud=0xCF8A4ECA, SelectRadarMode=0x0F39B3D4, ExpandRadar=0xCF0B11DE, PadDuck=0xDB096B85, PadLookBehind=0x9959A6F0;
     static readonly uint[] DownAny={FrontendDown,RevealHud,SelectRadarMode,ExpandRadar};
-    static uint[][] padCombo={new[]{FrontendRB},DownAny};   // every group held; any input of a group counts (default RBDown)
+    // 1.6.5: RB in play is the game's Cover (on foot) or horse cover input; the front-end RB never arrives there (20 XII test).
+    const uint PadCover=0xDE794E3E, HorseCoverTransition=0x2996DD15;
+    static readonly uint[] RBAny={FrontendRB,PadCover,HorseCoverTransition};
+    static uint[][] padCombo={RBAny,DownAny};   // every group held; any input of a group counts (default RBDown)
     static string padName="RB+D-pad down";
     static bool SetPadCombo(string v) {
         switch(v.Trim().ToLowerInvariant()){
             case "no": case "off": case "0": case "false": return false;
-            case "l3r3": padCombo=new[]{new[]{FrontendLS,PadDuck},new[]{FrontendRS,PadLookBehind}}; padName="L3+R3"; padSetting="L3R3"; return true;
-            case "rbdown": padCombo=new[]{new[]{FrontendRB},DownAny}; padName="RB+D-pad down"; padSetting="RBDown"; return true;
-            case "select": padCombo=new[]{new[]{FrontendSelect}}; padName="View/Select"; padSetting="Select"; return true;
-            default: padCombo=new[]{DownAny}; padName="D-pad down"; padSetting="DpadDown"; return true;   // Yes, DpadDown, anything else
+            case "l3r3": padCombo=new[]{new[]{FrontendLS,PadDuck},new[]{FrontendRS,PadLookBehind}}; padName="L3+R3"; padSetting="L3R3"; padMask=XL3|XR3; return true;
+            case "rbdown": padCombo=new[]{RBAny,DownAny}; padName="RB+D-pad down"; padSetting="RBDown"; padMask=XRB|XDown; return true;
+            case "select": padCombo=new[]{new[]{FrontendSelect}}; padName="View/Select"; padSetting="Select"; padMask=XBack; return true;
+            default: padCombo=new[]{DownAny}; padName="D-pad down"; padSetting="DpadDown"; padMask=XDown; return true;   // Yes, DpadDown, anything else
         }
     }
     long padSince; bool padFired;
     static bool PadHeld(uint input) => PAD.IS_CONTROL_PRESSED(0,input) || PAD.IS_DISABLED_CONTROL_PRESSED(0,input);
+    // 1.6.5 (20 XII: neither D-pad down nor RB+down opened the menu, F8 did, and the log never saw the buttons): the pad is
+    // also read straight from XInput (Xbox pads, and Steam Input / DS4Windows, which present one), whatever the game maps.
+    [StructLayout(LayoutKind.Sequential)]
+    struct XInputState { public uint Packet; public ushort Buttons; public byte LeftTrigger, RightTrigger; public short LX, LY, RX, RY; }
+    [DllImport("xinput1_4.dll",EntryPoint="XInputGetState")] static extern uint XInputGetState14(uint user,out XInputState state);
+    [DllImport("xinput9_1_0.dll",EntryPoint="XInputGetState")] static extern uint XInputGetState910(uint user,out XInputState state);
+    internal const ushort XDown=0x0002, XBack=0x0020, XL3=0x0040, XR3=0x0080, XRB=0x0200;
+    static ushort padMask=XRB|XDown;
+    static int xinput;   // 0 not tried, 1 xinput1_4, 2 xinput9_1_0, -1 none
+    static long xinputScanAt; static int xinputPads; static bool xinputSaid, padButtonsSaid;
+    internal static bool PadComboHeld(ushort buttons,ushort mask)=>mask!=0&&(buttons&mask)==mask;
+    static ushort XButtons(){
+        if(xinput<0)return 0;
+        long now=Environment.TickCount64;
+        bool scan=now>=xinputScanAt;   // pads that are not connected are asked again only every 3 s (the call is slow for them)
+        if(scan)xinputScanAt=now+3000;
+        ushort all=0; int pads=0;
+        for(uint user=0;user<4;user++){
+            if(!scan&&(xinputPads&(1<<(int)user))==0)continue;
+            uint r;
+            XInputState s;
+            try{
+                if(xinput==0){
+                    try{ r=XInputGetState14(user,out s); xinput=1; }
+                    catch(DllNotFoundException){ r=XInputGetState910(user,out s); xinput=2; }
+                }else r=xinput==1?XInputGetState14(user,out s):XInputGetState910(user,out s);
+            }catch(Exception ex) when(ex is DllNotFoundException||ex is EntryPointNotFoundException){
+                xinput=-1; Log("Controller: no XInput on this PC ("+ex.GetType().Name+"); the game's inputs only"); return 0;
+            }
+            if(r!=0)continue;
+            pads|=1<<(int)user; all|=s.Buttons;
+        }
+        if(scan){
+            if(pads!=xinputPads||!xinputSaid) Log(pads==0?"Controller: no XInput pad connected (the game's inputs are still read)":$"Controller: XInput pad(s) {pads:X1} connected ({(xinput==1?"xinput1_4":"xinput9_1_0")})");
+            xinputSaid=true; xinputPads=pads;
+        }else xinputPads|=pads;
+        return all;
+    }
     void PadTick(object sender,EventArgs e) {
         try {
-            if(!padMenu || PAD.IS_USING_KEYBOARD_AND_MOUSE(0) || !padCombo.All(g=>g.Any(PadHeld))) { padSince=0; padFired=false; return; }
+            ushort buttons=padMenu?XButtons():(ushort)0;
+            bool viaXInput=PadComboHeld(buttons,padMask);
+            bool viaGame=!PAD.IS_USING_KEYBOARD_AND_MOUSE(0)&&padCombo.All(g=>g.Any(PadHeld));
+            if(padMenu&&!padButtonsSaid&&(buttons&padMask)!=0){ padButtonsSaid=true; Log($"Controller: menu button seen via XInput (buttons {buttons:X4}, the menu needs {padMask:X4} held ~1 s)"); }
+            if(!padMenu || !(viaXInput||viaGame)) { padSince=0; padFired=false; return; }
             if(guiOpen) { padSince=0; padFired=true; return; }   // D-pad down held to scroll the panel must not reopen it
             long now=Environment.TickCount64;
             if(padSince==0) padSince=now;
             if(padFired || now-padSince<1000) return;
             padFired=true;
-            Log("Menu requested with controller "+padName);
+            Log($"Menu requested with controller {padName} ({(viaXInput?"XInput":"game input")})");
             OpenMenu();
         } catch(Exception ex) when(Recoverable(ex)) { padMenu=false; Log("Controller menu disabled: "+ex.GetBaseException().Message); }
     }
@@ -609,7 +685,7 @@ public sealed class JohnLook : Script {
     int tab;
     static string padSetting=MenuTabs.DefaultPad;
     MenuState ReadState(){
-        var s=new MenuState{Foreign=foreignMode,Slot=slot,StyleSlot=styleSlot,Auto=auto,CompanionAuto=companionAuto,CompanionBody=companionBody,Pad=MenuTabs.PadLabel(padMenu?padSetting:"No"),Graphic=gui};
+        var s=new MenuState{JackBeard=jackBeard,Foreign=foreignMode,Slot=slot,StyleSlot=styleSlot,Auto=auto,CompanionAuto=companionAuto,CompanionBody=companionBody,Pad=MenuTabs.PadLabel(padMenu?padSetting:"No"),Graphic=gui};
         int p=PLAYER.PLAYER_PED_ID();
         uint m=p!=0&&ENTITY.DOES_ENTITY_EXIST(p)?ENTITY.GET_ENTITY_MODEL(p):0;
         bool swapped=Status<bool>("SelfLook","Swapped");
@@ -628,6 +704,11 @@ public sealed class JohnLook : Script {
             try{ s.Presets=Status<int>("SelfLook","OutfitCount"); }
             catch(Exception ex) when(Recoverable(ex)){ Log("Outfit count: "+ex.GetBaseException().Message); }
         }
+        // 1.6.5: what is really worn, for "(now)": the preset, and Arthur's head on someone else (saddlebag clothes)
+        try{
+            if(swapped&&s.Who!=Who.Other) s.Preset=CoopOutfit();
+            if(p!=0&&m!=0&&m!=Profile.Arthur&&s.Who!=Who.Other){ var (look,cats)=CaptureCats(p); s.ForeignLook=ArthurHead(HeadOf(look,cats)); }
+        }catch(Exception ex) when(Recoverable(ex)){ Log("Menu state: "+ex.GetBaseException().Message); }
         return s;
     }
     // null = a label only (the list stays as it is)
@@ -657,6 +738,7 @@ public sealed class JohnLook : Script {
             case "pad": return ()=>NextPadMenu();
             case "foreign": return ()=>{foreignMode=MenuTabs.NextForeign(foreignMode);SaveIni("Companion","Foreign",foreignMode);foreignBlocked=0;Log("Foreign clothes: "+foreignMode);};
             case "gui": return ()=>SetGui(!gui);
+            case "jbeard": return ()=>pendingMenuAction=()=>SetJackBeard(n);
             default: return null;
         }
     }
@@ -675,10 +757,13 @@ public sealed class JohnLook : Script {
                (!STREAMING.IS_MODEL_IN_CDIMAGE(hash)||!STREAMING.IS_MODEL_VALID(hash)))
                 throw new InvalidOperationException($"Model {model} is unavailable in this game");
             string value=hash==story?"":model;
+            // 1.6.5: the character already chosen is never a dead row (20 XII: "Play as Jack 14 (now)" did nothing while
+            // Arthur's saddlebag clothes were on): it puts the character and its own outfit back.
+            if(value!=""&&WantedModel()==hash){ RepairCharacter(hash); return; }
             bool enteringOlderJack=hash==Profile.OlderJack&&WantedModel()!=hash;
             CoopSave(null,null,value);
             if(enteringOlderJack&&WantedModel()==hash){
-                savedJackPreset=ParseJackPreset(ReadIni("Jack","Preset","1"));
+                savedJackPreset=ParseJackPreset(ReadIni("Jack","Preset",(MenuTabs.JackTeenPreset+1).ToString(CultureInfo.InvariantCulture)));
                 jackPresetUntil=Environment.TickCount64+10000;
                 string gameDir=Path.GetDirectoryName(Environment.ProcessPath??"");
                 if(!HasJackVoice(gameDir))
@@ -688,8 +773,230 @@ public sealed class JohnLook : Script {
             Log($"Play as {model} (AppearAs={(value==""?"own":value)})");
         }catch(Exception ex) when(Recoverable(ex)){ Say("Appear as unavailable: "+ex.GetBaseException().Message); }
     }
+    void RepairCharacter(uint hash){
+        int ped=PLAYER.PLAYER_PED_ID();
+        uint worn=ped!=0&&ENTITY.DOES_ENTITY_EXIST(ped)?ENTITY.GET_ENTITY_MODEL(ped):0;
+        if(worn!=hash||!Status<bool>("SelfLook","Swapped")){
+            var want=CoopMethod("SelfLook","Want");
+            want.Invoke(null,new object[]{0u}); want.Invoke(null,new object[]{hash});
+            resetOutfit=repairOutfit=true;
+            Log($"Play as the chosen {hash:X8} again: we were {worn:X8}; Co-op asked to wear it");
+            Say("Wearing the chosen character again");
+            return;
+        }
+        int preset=CoopOutfit();
+        DropForeignLastLook(hash,preset,"Play as chosen again");
+        SelectLook(hash,preset); selectedLook=null;
+        CoopMethod("SelfLook","Redress").Invoke(null,null);
+        lastAction=Environment.TickCount64; foreignRedressAt=0; foreignRedresses=0;
+        if(hash==Profile.OlderJack) jackYoungSig=0;
+        Log($"Play as {hash:X8} (already worn): its own outfit {preset+1} put back");
+        Say("Own outfit put back");
+    }
+    // A last outfit with Arthur's head is the saddlebag's, never a choice for anyone but Arthur: set aside as .bad.
+    void DropForeignLastLook(uint model,int preset,string why){
+        string path=LastLookPath(Root,model,preset);
+        wornLooks.Remove((model,preset));
+        try{
+            if(!File.Exists(path)) return;
+            var a=Profile.Read(path);
+            if(!LastLookAllowed(model,a)){ File.Move(path,path+".bad",true); if(File.Exists(path+".cats"))File.Move(path+".cats",path+".cats.bad",true); Log($"Last outfit {Path.GetFileName(path)} set aside as .bad ({why}): it had Arthur's head"); }
+        }catch(Exception ex) when(Recoverable(ex)){ Log("Last outfit check: "+ex.GetBaseException().Message); }
+    }
+    static bool HasArthurHead(Appearance a){ foreach(var t in a.Tags) if(ArthurHead(t.Drawable)) return true; return false; }
+    static bool LastLookAllowed(uint model,Appearance a)=>model==Profile.Arthur||!HasArthurHead(a);
+    // 1.6.5: only the story wardrobe models take clothes from the wardrobe, saddlebag and shops (Co-op's SelfLook.PlayerWardrobe:
+    // Arthur, John, the Online bodies). For everyone else a native outfit change is the game putting Arthur's clothes on them.
+    static bool TakesStoryClothes(uint model)=>model==Profile.John||model==Profile.Arthur||model==Profile.MpMale||model==Profile.MpFemale;
+    static string CharacterName(uint model){ foreach(var c in MenuTabs.Characters) if(Profile.Joaat(c.model)==model) return c.label; return model.ToString("X8"); }
+    // JohnLook (not Co-op) puts the own outfit back for Jack (~14): Co-op redresses on any look change of such a character, so
+    // without this hand-over the moustache choice and Co-op would undo each other.
+    static bool ForeignFlag()=>CoopContract.Current.Find<PropertyInfo>("SelfLook","ForeignTakenOver",false)!=null;
+    static bool JohnLookTakesForeign(uint model)=>model==Profile.OlderJack&&ForeignFlag();
+
+    // ---- 1.6.5 Arthur's saddlebag clothes on a character without a wardrobe (20 XII: Jack ~14 became "Arthur", the game said
+    // the character can't change clothes, and Jack never came back). Never an outfit choice: no last outfit from it, the own
+    // outfit goes back (Co-op's Redress; for Jack by JohnLook, else after Co-op's own try), at most 3 times per change.
+    long foreignRedressAt, foreignSaidAt; int foreignRedresses;
+    bool ForeignOnCharacter(long now,int ped,uint model,int preset){
+        var key=(model,preset);
+        if(selectedLook==key)selectedLook=null;
+        nativeOutfitUntil=nativeHashSelectionUntil=0;
+        string name=CharacterName(model);
+        if(foreignRedressAt==0){
+            DropForeignLastLook(model,preset,"saddlebag clothes");
+            bool ours=JohnLookTakesForeign(model);
+            foreignRedressAt=now+(ours?300:3000);
+            Log($"Arthur's saddlebag clothes on {name} ({model:X8}, preset {preset+1}): {(ours?"its own outfit back":"Co-op puts its outfit back; JohnLook checks again in 3 s")}");
+            if(foreignSaidAt==0||now-foreignSaidAt>60000){ foreignSaidAt=now; Say($"{name} can't wear the saddlebag clothes: own outfit back (JohnLook menu > Outfits)"); }
+            return true;
+        }
+        if(now<foreignRedressAt)return true;
+        if(foreignRedresses>=3){
+            if(foreignRedresses==3){ foreignRedresses++; Log($"{name}: still Arthur's clothes after 3 tries; Character > Play as {name} (now) puts the character back"); }
+            return true;
+        }
+        foreignRedresses++; foreignRedressAt=now+3000;
+        SelectLook(model,preset); selectedLook=null;
+        CoopMethod("SelfLook","Redress").Invoke(null,null);
+        lastAction=now; jackYoungSig=0; jackBeardTries=0;
+        Log($"{name}: own outfit {preset+1} put back over the saddlebag clothes (try {foreignRedresses})");
+        return true;
+    }
+
+    // ---- 1.6.5 Jack (~14) moustache: off on every outfit by default (young), or one of player_jack's two (Hair tab).
+    int jackBeard=MenuTabs.ParseBeard(ReadIni("Jack","Beard","0"));
+    uint jackYoungSig; int jackBeardTries; bool jackBeardFlagSaid;
+    internal static readonly uint JackStache=Profile.Joaat("mp_stache_mr1_lbt_009");
+    internal static MetaTag JackStacheTag(int beard)=>new MetaTag{Drawable=JackStache,
+        Albedo=Profile.Joaat(beard==2?"beard_mr1_000_c0_005_ab":"player_three_ms1_beard_000_c0_000_ab"),
+        Normal=Profile.Joaat("beard_mr1_000_c0_000_nm"),Material=Profile.Joaat("beard_mr1_000_c0_000_m"),
+        Palette=Profile.Joaat("metaped_tint_hair"),Tint0=11,Tint1=8,Tint2=15};
+    internal static Appearance JackBeardLook(Appearance a,int beard){
+        var b=new Appearance{Model=a.Model,Tags=new()};
+        foreach(var t in a.Tags) if(t.Drawable!=JackStache) b.Tags.Add(t);
+        if(beard>0&&b.Tags.Count<Appearance.MaxTags) b.Tags.Add(JackStacheTag(beard));
+        return b;
+    }
+    bool JackBeardStep(long now,int ped,Appearance current,uint sig){
+        var want=JackBeardLook(current,jackBeard);
+        if(SameAppearance(want,current)){ jackBeardTries=0; return false; }
+        if(!JohnLookTakesForeign(Profile.OlderJack)){
+            if(!jackBeardFlagSaid){ jackBeardFlagSaid=true; Log("Jack (~14) moustache: this Co-op build can't hand its outfit fix to JohnLook (SelfLook.ForeignTakenOver): left as the outfit has it"); }
+            return false;
+        }
+        if(sig==jackYoungSig||jackBeardTries>=3)return false;
+        jackYoungSig=sig; jackBeardTries++;
+        Apply(ped,want);
+        if(appliedLooks.Count>64)appliedLooks.Clear();
+        appliedLooks.Add(Fingerprint(want));
+        lastAction=now; sampleLook=null; scanAfter=now+600;
+        Log($"Jack (~14): {MenuTabs.JackBeards[jackBeard]}, pieces {current.Tags.Count} -> {want.Tags.Count}");
+        return true;
+    }
+    void SetJackBeard(int n){
+        jackBeard=MenuTabs.ParseBeard(n.ToString(CultureInfo.InvariantCulture));
+        SaveIni("Jack","Beard",jackBeard.ToString(CultureInfo.InvariantCulture));
+        jackYoungSig=0; jackBeardTries=0;
+        Log("Jack (~14) beard: "+MenuTabs.JackBeards[jackBeard]);
+        try{
+            int ped=PLAYER.PLAYER_PED_ID();
+            if(ped==0||!ENTITY.DOES_ENTITY_EXIST(ped)||ENTITY.GET_ENTITY_MODEL(ped)!=Profile.OlderJack){ Say("Saved: Jack (~14) wears it next time"); return; }
+            var (a,cats)=CaptureCats(ped);
+            var want=JackBeardLook(a,jackBeard);
+            if(!SameAppearance(want,a)){
+                Apply(ped,want); appliedLooks.Add(Fingerprint(want)); lastAction=Environment.TickCount64;
+                wornLooks.Remove((Profile.OlderJack,CoopOutfit()));
+            }
+            Say("Jack: "+MenuTabs.JackBeards[jackBeard]);
+        }catch(Exception ex) when(Recoverable(ex)){ Say("Jack beard: "+ex.GetBaseException().Message); }
+    }
+
+    // ---- 1.6.5 weapons after a model change (20 XII: the epilogue boy Jack got 8 dynamite). A new player ped can come with
+    // its model's own loadout; for 6 s after the change no thrown weapon may go above what the player had before it.
+    static readonly string[] ThrownWeapons={"WEAPON_THROWN_DYNAMITE","WEAPON_THROWN_MOLOTOV","WEAPON_THROWN_THROWING_KNIVES",
+        "WEAPON_THROWN_TOMAHAWK","WEAPON_THROWN_TOMAHAWK_ANCIENT","WEAPON_THROWN_BOLAS","WEAPON_THROWN_POISONBOTTLE"};
+    static readonly uint RemoveReasonDefault=Profile.Joaat("REMOVE_REASON_DEFAULT");
+    readonly Dictionary<uint,int> thrownAmmo=new();
+    int thrownPed; long thrownWindowUntil, thrownAt;
+    internal static int ClampThrown(int before,int have)=>have>before?Math.Max(0,before):have;
+    void WeaponsAfterSwap(int oldPed,int newPed,uint model){
+        thrownWindowUntil=Environment.TickCount64+6000;
+        Log($"Weapons: new player ped {newPed} ({model:X8}, was {oldPed}): thrown weapons kept at their count from before ({string.Join(", ",thrownAmmo.Where(p=>p.Value>0).Select(p=>$"{p.Key:X8}x{p.Value}"))})");
+    }
+    void WeaponTick(object sender,EventArgs e){
+        long now=Environment.TickCount64;
+        if(now<thrownAt)return;
+        thrownAt=now+500;
+        try{
+            int ped=PLAYER.PLAYER_PED_ID();
+            if(ped==0||!ENTITY.DOES_ENTITY_EXIST(ped)||ENTITY.IS_ENTITY_DEAD(ped))return;
+            if(thrownPed!=0&&ped!=thrownPed&&now>=thrownWindowUntil){ thrownWindowUntil=now+6000; thrownPed=ped; }
+            bool window=now<thrownWindowUntil&&!Status<bool>("MissionProbe","InMissionScene");
+            foreach(string name in ThrownWeapons){
+                uint hash=Profile.Joaat(name);
+                int have=WEAPON.HAS_PED_GOT_WEAPON(ped,hash,0,false)?WEAPON.GET_AMMO_IN_PED_WEAPON(ped,hash):0;
+                if(!window){ thrownAmmo[hash]=have; continue; }
+                thrownAmmo.TryGetValue(hash,out int before);
+                int keep=ClampThrown(before,have);
+                if(keep==have)continue;
+                if(keep<=0)WEAPON.REMOVE_WEAPON_FROM_PED(ped,hash,true,RemoveReasonDefault);
+                else WEAPON.SET_PED_AMMO(ped,hash,keep);
+                Log($"Weapons: {name} {have} -> {keep} after the model change (the new model's own loadout)");
+            }
+            thrownPed=ped;
+        }catch(Exception ex) when(Recoverable(ex)){ thrownAt=now+5000; Log("Weapons check: "+ex.GetBaseException().Message); }
+    }
+
+    // ---- 1.6.5 Charles in Arthur's clothes: the Online male body with Charles's head, hair and skin (his own body pieces, so
+    // the colour matches his face), at Charles's height. The face and skin are learned from any stable look of Charles with
+    // his own head (20 XII: none was captured, so the Online mode never started and Co-op's fix left "Arthur" behind).
+    float charlesHeight=ParseHeight(ReadIni("Charles","Height","0"));
+    readonly List<float> charlesHeights=new();
+    int onlineScalePed; float onlineScale=1f; long onlineScaleAt; bool charlesHeightMissingSaid;
+    static float ParseHeight(string v)=>float.TryParse(v,NumberStyles.Float,CultureInfo.InvariantCulture,out float h)&&h>1f&&h<2.5f?h:0f;
+    internal static float CompanionScale(float companion,float online)=>companion<=0||online<=0?1f:Math.Clamp(companion/online,0.9f,1.15f);
+    static float PedHeight(int ped){
+        if(PED.IS_PED_ON_MOUNT(ped)||PED.IS_PED_RAGDOLL(ped)||ENTITY.GET_ENTITY_SPEED(ped)>0.15f||!PED.IS_PED_READY_TO_RENDER(ped))return 0;
+        int h=ENTITY.GET_ENTITY_BONE_INDEX_BY_NAME(ped,"SKEL_Head"), l=ENTITY.GET_ENTITY_BONE_INDEX_BY_NAME(ped,"SKEL_L_Foot"), r=ENTITY.GET_ENTITY_BONE_INDEX_BY_NAME(ped,"SKEL_R_Foot");
+        if(h<0||l<0||r<0)return 0;
+        float d=ENTITY.GET_WORLD_POSITION_OF_ENTITY_BONE(ped,h).Z-Math.Min(ENTITY.GET_WORLD_POSITION_OF_ENTITY_BONE(ped,l).Z,ENTITY.GET_WORLD_POSITION_OF_ENTITY_BONE(ped,r).Z);
+        return d>1f&&d<2.5f?d:0;
+    }
+    void LearnCompanionFace(uint model,int ped,Appearance current,uint[] cats){
+        uint head=HeadOf(current,cats);
+        if(head==0||ArthurHead(head)||AnyJohn(head))return;
+        string name=Profile.CompanionName(model), path=CompanionFacePath(model);
+        try{
+            var (face,fc)=CompanionFace(current,cats,true);
+            int skin=0; foreach(uint c in fc) if(IsBody(c)) skin++;
+            if(skin==0)return;
+            if(!File.Exists(path)||!SameAppearance(Profile.Read(path),face)){
+                Directory.CreateDirectory(Root);
+                Profile.Save(path,face); SaveCats(path,fc);
+                Log($"{name}: face and skin learned from the worn look ({face.Tags.Count} pieces, {skin} skin): used when the saddlebag puts Arthur's clothes on");
+            }
+        }catch(InvalidDataException ex){ Log($"{name} face not learned: {ex.Message}"); }
+        if(model==Profile.Charles&&charlesHeights.Count<7){
+            float h=PedHeight(ped);
+            if(h>0){
+                charlesHeights.Add(h);
+                if(charlesHeights.Count==5){
+                    var sorted=charlesHeights.OrderBy(x=>x).ToList();
+                    charlesHeight=sorted[2];
+                    SaveIni("Charles","Height",charlesHeight.ToString("0.000",CultureInfo.InvariantCulture));
+                    Log($"Charles: height {charlesHeight:0.000} m (head to feet, median of 5) for the Online body's scale");
+                }
+            }
+        }
+    }
+    static bool CompanionSkin(uint online,bool option)=>option||online==Profile.MpMale;   // Charles always brings his skin
+    void CompanionScaleTick(object sender,EventArgs e){
+        long now=Environment.TickCount64;
+        if(now<onlineScaleAt)return;
+        onlineScaleAt=now+1000;
+        try{
+            int ped=OnlinePed(out uint online);
+            bool charles=ped!=0&&online==Profile.MpMale&&File.Exists(ActivePath(online));
+            if(!charles){
+                if(onlineScalePed!=0&&onlineScalePed==PLAYER.PLAYER_PED_ID()&&ENTITY.DOES_ENTITY_EXIST(onlineScalePed)){ PED._SET_PED_SCALE(onlineScalePed,1f); Log("Online body: scale 1 again (Charles off)"); }
+                onlineScalePed=0; return;
+            }
+            if(onlineScalePed!=ped){
+                if(charlesHeight<=0){
+                    if(!charlesHeightMissingSaid){ charlesHeightMissingSaid=true; Log("Charles on the Online body: his height is not known yet (play as Charles once, standing): scale 1"); }
+                    return;
+                }
+                float h=PedHeight(ped);
+                if(h<=0)return;
+                onlineScale=CompanionScale(charlesHeight,h); onlineScalePed=ped;
+                Log($"Charles on the Online body: scale {onlineScale:0.000} (Charles {charlesHeight:0.000} m, Online body {h:0.000} m)");
+            }
+            PED._SET_PED_SCALE(ped,onlineScale);
+        }catch(Exception ex) when(Recoverable(ex)){ onlineScaleAt=now+5000; Log("Charles scale: "+ex.GetBaseException().Message); }
+    }
     static int ParseJackPreset(string value)=>int.TryParse(value,NumberStyles.None,CultureInfo.InvariantCulture,out int preset)&&
-        preset>=1&&preset<=200?preset-1:0;
+        preset>=1&&preset<=200?preset-1:MenuTabs.JackTeenPreset;
     static bool HasJackVoice(string gameDir)=>!string.IsNullOrEmpty(gameDir)&&File.Exists(Path.Combine(gameDir,"JackVoice.asi"))&&
         Directory.Exists(Path.Combine(gameDir,"JackVoice"));
     static void CoopSave(string section,string key,string value){
@@ -1216,14 +1523,14 @@ public sealed class JohnLook : Script {
         string name=Profile.CompanionName(companion), path=CompanionFacePath(companion);
         var face=Profile.Read(path); var fc=ReadCats(path);
         var (a,cats)=CaptureCats(ped);
-        if(!force&&CompanionOn(a,cats,face,fc,companionBody)) return false;
+        if(!force&&CompanionOn(a,cats,face,fc,CompanionSkin(online,companionBody))) return false;
         Appearance merged;
-        try{ merged=CompanionMerge(a,cats,face,fc,companionBody); }
+        try{ merged=CompanionMerge(a,cats,face,fc,CompanionSkin(online,companionBody)); }
         catch(InvalidDataException ex){ Log($"Companion merge refused ({name}): {ex.Message}"); throw; }
         for(int i=0;i<cats.Length;i++) Log(TagLine("outfit",cats[i],a.Tags[i]));
         Profile.Save(Path.Combine(Root,$"before-{name}-online-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+".look"),a);
         Apply(ped,merged);
-        Log($"Companion {name} on {(online==Profile.MpMale?"mp_male":"mp_female")}: {merged.Tags.Count} pieces, skin={(companionBody?"companion":"online")}");
+        Log($"Companion {name} on {(online==Profile.MpMale?"mp_male":"mp_female")}: {merged.Tags.Count} pieces, skin={(CompanionSkin(online,companionBody)?"companion":"online")}");
         if(force) Say($"{name}: twarz na stroju Online");
         return true;
     }
@@ -1274,7 +1581,9 @@ public sealed class JohnLook : Script {
             uint companion=WornCompanion();
             string facePath=companion!=0?CompanionFacePath(companion):null;
             bool ours=companion!=0&&foreignMode!="Off"&&File.Exists(facePath);
-            TellCoop(ours);
+            int me=PLAYER.PLAYER_PED_ID();   // 1.6.5: Jack (~14) too: JohnLook puts his outfit back and keeps the moustache choice
+            bool jack=me!=0&&ENTITY.DOES_ENTITY_EXIST(me)&&JohnLookTakesForeign(ENTITY.GET_ENTITY_MODEL(me))&&Status<bool>("SelfLook","Swapped");
+            TellCoop(ours||jack);
             if(!ours||now-lastAction<2200) return;
             int ped=PLAYER.PLAYER_PED_ID();
             if(inWardrobe||!CanRepair(ped)||restoreLook!=null) return;
@@ -1739,6 +2048,11 @@ public sealed class JohnLook : Script {
         try {
             var outfit=Profile.Read(path);
             if(outfit.Model!=key.model)throw new InvalidDataException("Model mismatch");
+            if(!LastLookAllowed(key.model,outfit)){   // 1.6.5: 20 XII the saddlebag outfit was saved as Jack's and Charles's last outfit
+                File.Move(path,path+".bad",true); if(File.Exists(path+".cats"))File.Move(path+".cats",path+".cats.bad",true);
+                Log($"Last outfit {Path.GetFileName(path)} set aside as .bad: it has Arthur's head on {key.model:X8} (saddlebag clothes)");
+                return null;
+            }
             // 1.6.3: the categories saved with it (.cats) let John's own body go back under game clothes after a restart.
             uint[] cats=null;
             try{ if(File.Exists(path+".cats")){ var c=ReadCats(path); if(c.Length==outfit.Tags.Count)cats=c; } }
@@ -1984,6 +2298,12 @@ public sealed class JohnLook : Script {
                 Log(ChangeLine(observedPed,ped,observedModel,model,observedPreset,preset,inCamp,camp,mounted,onHorse,inWardrobe,wardrobe)+
                     $" (swapped={managed||Status<bool>("SelfLook","Swapped")}, appear as {WantedModel():X8})");
                 if(model==Profile.Arthur&&(model!=observedModel||ped!=observedPed)){ arthurCheckAt=now+2500; arthurChecked=false; }
+                if(model==Profile.OlderJack&&model!=observedModel){   // 1.6.5: also after loading as Jack: the saved (young) outfit
+                    savedJackPreset=ParseJackPreset(ReadIni("Jack","Preset",(MenuTabs.JackTeenPreset+1).ToString(CultureInfo.InvariantCulture)));
+                    jackPresetUntil=now+10000; jackYoungSig=0;
+                }
+                if(ped!=observedPed&&observedPed!=0)WeaponsAfterSwap(observedPed,ped,model);
+                foreignRedressAt=0; foreignRedresses=0; jackBeardTries=0;
                 resetOutfit|=ped!=observedPed||model!=observedModel||camp!=inCamp||(inWardrobe&&!wardrobe);
                 if(ped!=observedPed||model!=observedModel||camp!=inCamp||(inWardrobe&&!wardrobe))whistlePed=0;
                 repairOutfit=true;
@@ -2091,6 +2411,10 @@ public sealed class JohnLook : Script {
             sampleLook=sample;
             if(previous==null||!SameAppearance(previous.Outfit,current))return;
             if(model==Profile.John&&!appliedLooks.Contains(sig))LearnJohnBody(model,current,cats);   // never from a look JohnLook put on
+            if(Profile.CompanionName(model)!=null&&!appliedLooks.Contains(sig))LearnCompanionFace(model,ped,current,cats);
+            bool arthurOnOther=ArthurHead(HeadOf(current,cats))&&model!=Profile.Arthur;
+            if(!arthurOnOther&&!TakesStoryClothes(model)){ foreignRedressAt=0; foreignRedresses=0; }
+            if(model==Profile.OlderJack&&!arthurOnOther&&JackBeardStep(now,ped,current,sig))return;
             if((!resetOutfit||known==null)&&(current.Tags.Count<5||ClothingPieces(cats)==0))return;
             WornLook wardrobeClothes=null;
             if(wardrobeModel==model){
@@ -2110,6 +2434,7 @@ public sealed class JohnLook : Script {
                 if(nativeSelection)selectedLook=key;
                 return;
             }
+            if(foreignHead&&!TakesStoryClothes(model)&&ForeignOnCharacter(now,ped,model,preset))return;   // 1.6.5
             Appearance target=current;
             if(wardrobeClothes!=null){
                 var body=known?.Categories!=null?known:sample;
@@ -2131,6 +2456,7 @@ public sealed class JohnLook : Script {
             }else if(known!=null&&(foreignHead||(sameClothes&&(repairOutfit||outfitWindow))))target=known.Outfit;
             else if(foreignHead)return;
 
+            if(model==Profile.OlderJack&&JohnLookTakesForeign(model))target=JackBeardLook(target,jackBeard);   // 1.6.5
             Dictionary<uint,uint> catOf=null;
             if(model==Profile.John){
                 catOf=new Dictionary<uint,uint>();
@@ -2180,6 +2506,7 @@ public sealed class JohnLook : Script {
     void RememberLook((uint model,int preset) key,WornLook look){
         wornLooks[key]=look;
         if(selectedLook!=key)return;
+        if(!LastLookAllowed(key.model,look.Outfit)){ selectedLook=null; Log($"Last outfit not saved for {key.model:X8}: Arthur's head (saddlebag clothes)"); return; }
         string path=LastLookPath(Root,key.model,key.preset);
         Profile.Save(path,look.Outfit);
         try{ if(look.Categories!=null&&look.Categories.Length==look.Outfit.Tags.Count)SaveCats(path,look.Categories); }

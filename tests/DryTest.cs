@@ -24,15 +24,28 @@ static class DryTest {
         Check(Step(0,-1)==3&&Step(3,1)==0&&Step(1,1)==2,"LB/RB wrap around the four tabs");
         var john=State("John",s=>{ ((bool[])stT.GetField("JohnSlots").GetValue(s))[1]=true; F(s,"Slot",2); });
         var c0=Rows(0,john);
-        Check(c0.Count==11&&c0[1].l=="Play as John (now)"&&c0[0].id=="play:PLAYER_ZERO"&&c0[4].id=="play:mp_male","Character: eleven choices, John marked now");
+        Check(c0.Count==10&&c0[1].l=="Play as John (now)"&&c0[0].id=="play:PLAYER_ZERO"&&c0[4].id=="play:mp_male","Character: ten choices (1.6.5: no epilogue boy Jack), John marked now");
         var olderJack=State("OlderJack",s=>{F(s,"OlderJackAvailable",true);F(s,"Presets",3);F(s,"EmptyPresets",new HashSet<int>{1});});
-        Check(c0.All(r=>r.id!="play:player_jack")&&c0.Any(r=>r.id=="play:CS_jackmarston_teen")&&
+        Check(c0.All(r=>r.id!="play:player_jack")&&c0.All(r=>r.id!="play:CS_jackmarston_teen")&&
             Rows(0,olderJack).Contains(("Play as Jack (~14) (now)","play:player_jack"))&&
             Rows(1,olderJack).Select(r=>r.id).SequenceEqual(new[]{"preset:0","preset:2"}),
-            "older Jack is offered only with his addon, while vanilla Jack stays a separate choice");
+            "older Jack is offered only with his addon; the epilogue boy Jack is gone (1.6.5)");
+        // 1.6.5 Jack (~14): the young rancher_teen outfit (13) first and default, all 14 listed, moustache choice in Hair.
+        var jack14=State("OlderJack",s=>{F(s,"OlderJackAvailable",true);F(s,"Presets",14);F(s,"EmptyPresets",new HashSet<int>());F(s,"Preset",12);F(s,"JackBeard",1);});
+        var jo=Rows(1,jack14);
+        Check(jo.Count==14&&jo[0]==("Outfit 13: Rancher teen (young, default) (now)","preset:12")&&jo[1]==("Outfit 1: Default","preset:0")&&jo[13].id=="preset:13",
+              "Jack (~14) outfits: all 14 variants, Rancher teen first, default and marked now");
+        var jh=Rows(2,jack14);
+        Check(jh.Count==3&&jh[0]==("Jack: clean shaven (young, default)","jbeard:0")&&jh[1]==("Jack: moustache (now)","jbeard:1")&&jh[2].id=="jbeard:2",
+              "Hair as Jack (~14): clean shaven by default, two moustaches of player_jack");
+        Check((int)tabs.GetMethod("ParseBeard").Invoke(null,new object[]{"2"})==2&&(int)tabs.GetMethod("ParseBeard").Invoke(null,new object[]{"7"})==0&&
+              (int)tabs.GetMethod("ParseBeard").Invoke(null,new object[]{""})==0,"Jack beard setting: 0-2, anything else clean shaven");
+        var foreignJack=State("OlderJack",s=>{F(s,"OlderJackAvailable",true);F(s,"ForeignLook",true);});
+        Check(Rows(0,foreignJack).Contains(("Play as Jack (~14) (now, in Arthur's clothes: select to fix)","play:player_jack")),
+              "Character: Jack in Arthur's saddlebag clothes says so and stays selectable");
         var mappings=new[]{
             ("Hosea","CS_hoseamatthews",0x490733E8u),("Javier","CS_javierescuella",0x6DE3800Cu),
-            ("Dutch","CS_dutch",0x73E82274u),("Abigail","CS_abigailroberts",0xEED46B48u),("Jack","CS_jackmarston_teen",0xDA5990BCu)
+            ("Dutch","CS_dutch",0x73E82274u),("Abigail","CS_abigailroberts",0xEED46B48u)
         };
         var profile=asm.GetType("Piec.Profile");
         foreach(var (label,model,hash) in mappings){
@@ -236,7 +249,7 @@ static class DryTest {
         int ParseJack(string value)=>(int)jl.GetMethod("ParseJackPreset",S).Invoke(null,new object[]{value});
         int PickJack(int wanted,int count,params int[] empty)=>(int)jl.GetMethod("PickJackPreset",S)
             .Invoke(null,new object[]{wanted,count,new HashSet<int>(empty)});
-        Check(ParseJack("4")==3&&ParseJack("0")==0&&ParseJack("garbage")==0&&
+        Check(ParseJack("4")==3&&ParseJack("0")==12&&ParseJack("garbage")==12&&
             PickJack(3,5,0)==3&&PickJack(3,3,0)==1&&PickJack(0,2,0,1)==-1,
             "Jack remembers a valid native outfit and handles removed and empty presets");
         var incompatible=Activator.CreateInstance(contractType,new object[]{typeof(string).Assembly});
@@ -374,6 +387,34 @@ static class DryTest {
               !Source(0x00B69710u,0xC266C5FAu,new uint[]{HeadCat,Cloth,Up})&&!Source(0x0D7114C9u,0xC266C5FAu,bodyCats)&&
               !Source(0x00B69710u,0xC266C5FAu,new uint[]{HeadCat,Up,Up,Low}),
               "John's body is learned only from PLAYER_THREE with John's head and exactly one upper and one lower body");
+        // 1.6.5 (test 20 XII 01:40-02:00): Jack's moustache, saddlebag looks never kept, weapons, Charles's scale, the pad.
+        uint stache=(uint)jl.GetField("JackStache",S).GetValue(null);
+        Appearance JackLook(params uint[] d)=>new Appearance{Model=0x12527F92u,Tags=d.Select(T).ToList()};
+        Appearance Beard(Appearance a,int b)=>(Appearance)jl.GetMethod("JackBeardLook",S).Invoke(null,new object[]{a,b});
+        var withStache=JackLook(0x31u,0x32u,0x33u,stache,0x34u,0x35u);
+        var shaved=Beard(withStache,0);
+        Check(shaved.Tags.Count==5&&!shaved.Tags.Any(t=>t.Drawable==stache),"Jack clean shaven: the moustache piece is taken off");
+        var dark=Beard(shaved,1); var light=Beard(withStache,2);
+        uint ja(string n)=>(uint)prof.GetMethod("Joaat",S).Invoke(null,new object[]{n});
+        Check(dark.Tags.Count(t=>t.Drawable==stache)==1&&dark.Tags.Single(t=>t.Drawable==stache).Albedo==ja("player_three_ms1_beard_000_c0_000_ab")&&
+              light.Tags.Count==6&&light.Tags.Single(t=>t.Drawable==stache).Albedo==ja("beard_mr1_000_c0_005_ab")&&
+              light.Tags.Single(t=>t.Drawable==stache).Palette==ja("metaped_tint_hair")&&stache==ja("mp_stache_mr1_lbt_009"),
+              "Jack moustaches: exactly one, the two albedos of player_jack.ymt, hair palette");
+        bool Allowed(uint m,Appearance a)=>(bool)jl.GetMethod("LastLookAllowed",S).Invoke(null,new object[]{m,a});
+        var saddlebag=JackLook(0x5053A360u,0x41u,0x42u,0x43u,0x44u);
+        Check(!Allowed(0x12527F92u,saddlebag)&&!Allowed(0x53DD98DFu,saddlebag)&&Allowed(0x0D7114C9u,saddlebag)&&Allowed(0x12527F92u,withStache),
+              "a look with Arthur's head is never a last outfit for anyone but Arthur (20 XII Last-12527F92 and Last-53DD98DF)");
+        bool Story(uint m)=>(bool)jl.GetMethod("TakesStoryClothes",S).Invoke(null,new object[]{m});
+        Check(Story(0x0D7114C9u)&&Story(0x00B69710u)&&Story(ja("mp_male"))&&!Story(0x12527F92u)&&!Story(0x53DD98DFu)&&!Story(ja("cs_dutch")),
+              "saddlebag clothes: only Arthur, John and the Online bodies take them");
+        int Clamp(int before,int have)=>(int)jl.GetMethod("ClampThrown",S).Invoke(null,new object[]{before,have});
+        Check(Clamp(0,8)==0&&Clamp(3,8)==3&&Clamp(5,2)==2&&Clamp(4,4)==4,"weapons after a model change: no new dynamite (0 -> 8 stays 0), fewer stays fewer");
+        float Scale(float c,float o)=>(float)jl.GetMethod("CompanionScale",S).Invoke(null,new object[]{c,o});
+        Check(Math.Abs(Scale(1.80f,1.70f)-1.80f/1.70f)<1e-4&&Scale(0,1.7f)==1f&&Scale(3f,1.5f)==1.15f&&Scale(1.2f,1.7f)==0.9f,
+              "Charles on the Online body: his height over the body's, limited to 0.9-1.15, 1 when unknown");
+        bool Held(int b,int m)=>(bool)jl.GetMethod("PadComboHeld",S).Invoke(null,new object[]{(ushort)b,(ushort)m});
+        Check(Held(0x0202,0x0202)&&Held(0x1203,0x0202)&&!Held(0x0200,0x0202)&&!Held(0x0002,0x0202)&&Held(0x0002,0x0002)&&!Held(0xFFFF,0),
+              "XInput pad: RB+D-pad down needs both, D-pad down alone, off never");
         // Jack (~14), PM 20 XII: player_jack, scale 0.96 for that model only, native outfit variants, never John's head.
         uint jack=(uint)jl.Assembly.GetType("Piec.Profile").GetField("OlderJack").GetValue(null);
         bool JackScale(uint m)=>(bool)jl.GetMethod("JackScaleCandidate",S).Invoke(null,new object[]{m,true,true});
