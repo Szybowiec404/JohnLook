@@ -295,6 +295,43 @@ static class DryTest {
         Check(NativeSelect(true,true,true,true,false,false)&&!NativeSelect(true,true,true,true,true,true)&&
             !NativeSelect(true,false,true,true,false,true)&&!NativeSelect(false,true,true,true,false,true),
             "a confirmed clothing delta is limited to the native outfit window and the eligible current character");
+        // 1.6.3 (20 XII solo test)
+        var tabs163=jl.Assembly.GetType("Piec.MenuTabs",true);
+        Check((string)tabs163.GetField("DefaultPad").GetValue(null)=="RBDown"&&
+              tabs163.GetMethod("PadHint").Invoke(null,new object[]{"DpadDown"}) is string hint&&hint.Contains("RBDown")&&
+              tabs163.GetMethod("PadHint").Invoke(null,new object[]{"RBDown"})==null,
+              "new ini files get RB+D-pad down; an existing DpadDown only gets a hint");
+        bool Stale(bool same,long ms)=>(bool)tabs163.GetMethod("StaleMenu").Invoke(null,new object[]{same,ms});
+        Check(!Stale(true,14999)&&Stale(true,15000)&&!Stale(false,60000),
+              "another Co-op list counts as stuck only when the same list is still open after 15 s");
+        uint arthurHead=0x5053A360u, johnHead=0xC266C5FAu;
+        bool Dressed(uint model,uint head,bool reset,uint wardrobe,bool clothes,bool same,bool mission)=>
+            (bool)jl.GetMethod("DressedByGame",S).Invoke(null,new object[]{model,head,reset,wardrobe,clothes,same,mission});
+        Check(Dressed(0x00B69710u,arthurHead,false,0u,true,false,false),"saddlebag: Arthur's head on John after a stable change is taken as a selection");
+        Check(!Dressed(0x00B69710u,johnHead,false,0u,true,false,false)&&!Dressed(0x0D7114C9u,arthurHead,false,0u,true,false,false)&&
+              !Dressed(0x00B69710u,arthurHead,true,0u,true,false,false)&&!Dressed(0x00B69710u,arthurHead,false,0x00B69710u,true,false,false)&&
+              !Dressed(0x00B69710u,arthurHead,false,0u,true,true,false)&&!Dressed(0x00B69710u,arthurHead,false,0u,true,false,true),
+              "not a selection: John's head, Arthur himself, right after a ped/camp change, the wardrobe, same clothes, a story mission");
+        bool Again(uint wanted,uint cur,uint story,bool swapped,bool scene,bool wardrobeOpen,int tries)=>
+            (bool)jl.GetMethod("NeedAppearAsAgain",S).Invoke(null,new object[]{wanted,cur,story,swapped,scene,wardrobeOpen,tries});
+        Check(Again(0x00B69710u,0x0D7114C9u,0x0D7114C9u,false,false,false,0),"Appear as John lost to the story Arthur: ask Co-op again");
+        Check(!Again(0u,0x0D7114C9u,0x0D7114C9u,false,false,false,0)&&!Again(0x00B69710u,0x00B69710u,0x0D7114C9u,false,false,false,0)&&
+              !Again(0x00B69710u,0x0D7114C9u,0x0D7114C9u,false,true,false,0)&&!Again(0x00B69710u,0x0D7114C9u,0x0D7114C9u,false,false,true,0)&&
+              !Again(0x00B69710u,0x0D7114C9u,0x0D7114C9u,false,false,false,3)&&!Again(0x12345678u,0x0D7114C9u,0x0D7114C9u,false,false,false,0),
+              "no request: own character, already worn, a story scene, the wardrobe open, three tries used, an unknown model");
+        string Change(int a,int b,uint m0,uint m,int p0,int p,bool c0,bool c,bool h0,bool h,bool w0,bool w)=>
+            (string)jl.GetMethod("ChangeLine",S).Invoke(null,new object[]{a,b,m0,m,p0,p,c0,c,h0,h,w0,w});
+        Check(Change(1,2,0x0D7114C9u,0x00B69710u,-1,0,false,false,false,true,false,false)=="Change: ped 1->2, model 0D7114C9->00B69710, preset 0->1, mounted",
+              "change line names ped, model, preset and mount events");
+        // Jack (~14), PM 20 XII: player_jack, scale 0.96 for that model only, native outfit variants, never John's head.
+        uint jack=(uint)jl.Assembly.GetType("Piec.Profile").GetField("OlderJack").GetValue(null);
+        bool JackScale(uint m)=>(bool)jl.GetMethod("JackScaleCandidate",S).Invoke(null,new object[]{m,true,true});
+        Check(jack==(uint)jl.Assembly.GetType("Piec.Profile").GetMethod("Joaat").Invoke(null,new object[]{"player_jack"})&&
+              (float)jl.GetField("OlderJackScale",S).GetValue(null)==0.96f&&JackScale(jack)&&!JackScale(0x00B69710u),
+              "Jack (~14) is player_jack, scaled 0.96; John's scale is not touched");
+        Check((bool)tabs163.GetMethod("StoryPresetCharacter").Invoke(null,new object[]{Enum.Parse(jl.Assembly.GetType("Piec.Who"),"OlderJack")})&&
+              !Dressed(jack,arthurHead,false,0u,true,false,false),
+              "Jack (~14) dresses from his ped's outfit variants; no John face logic on him");
         string RecoverSadie(bool ready,bool dressed,bool hidden,bool saved,int preset,int presets,int tries)=>
             jl.GetMethod("SadieRecovery",S).Invoke(null,new object[]{ready,dressed,hidden,saved,preset,presets,tries}).ToString();
         Check(RecoverSadie(false,false,true,true,4,8,0)=="SavedOutfit"&&

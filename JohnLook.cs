@@ -64,6 +64,7 @@ internal static class Profile {
         });
         Check(a); return a;
     }
+    public static Action<string> Trace;   // JohnLook's log while the script runs (1.6.3: every .look/.face write is logged)
     public static void Save(string path, Appearance a) {
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path)));
         var tmp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
@@ -71,6 +72,7 @@ internal static class Profile {
             File.WriteAllBytes(tmp,Encode(a));
             if(Read(tmp).Signature()!=a.Signature()) throw new IOException("Verification failed");
             CommitFile(tmp,path);
+            Trace?.Invoke($"look saved: {Path.GetFileName(path)} model={a.Model:X8} pieces={a.Tags.Count} ID={a.Signature():X8}");
         } finally { if(File.Exists(tmp)) File.Delete(tmp); }
     }
     public static void SaveLines(string path,IEnumerable<string> lines){
@@ -123,7 +125,7 @@ internal sealed class MenuState {
     public bool[] Styles=new bool[4]; public int StyleSlot=1;
     public int Presets;
     public HashSet<int> EmptyPresets=new HashSet<int>();   // 0-based Co-op preset outfits with no clothes (John: 25-32 by default)
-    public string Pad="D-pad down";
+    public string Pad="RB+D-pad down";
     public string Foreign="Online";             // Charles/Sadie in clothes not their own: Online | Body | Off
     public bool Graphic;                       // 1.5.14: [Controls] Gui=Graphic (drawn panel) or List (Co-op's list)
     public bool OlderJackAvailable;
@@ -141,6 +143,14 @@ internal static class MenuTabs {
     public static bool StoryPresetCharacter(Who who)=>who is Who.Hosea or Who.Javier or Who.Dutch or Who.Abigail or Who.Jack or Who.OlderJack;
     public static bool ShowCharacter(Who who,bool olderJackAvailable)=>who!=Who.OlderJack||olderJackAvailable;
     public static readonly string[] PadMenus={"DpadDown","RBDown","Select","L3R3","No"};
+    // 1.6.3: D-pad down alone also opens the game's radar menu (20 XII: the game slowed down). New ini files get RB+D-pad down;
+    // an existing DpadDown is kept and only gets a hint in the log.
+    public const string DefaultPad="RBDown";
+    public static string PadHint(string setting)=>(setting??"").Trim().Equals("DpadDown",StringComparison.OrdinalIgnoreCase)
+        ?"PadMenu=DpadDown also opens the game's radar menu (slowdown). RBDown (RB+D-pad down) is the new default: Settings > Controller shortcut, or [Controls] PadMenu=RBDown in JohnLook.ini":null;
+    // 1.6.3 menu flag: another Co-op list seen open this long, still the same one, is treated as stuck and closed by the menu key.
+    public const long StaleMenuMs=15000;
+    public static bool StaleMenu(bool sameList,long openFor)=>sameList&&openFor>=StaleMenuMs;
     // Co-op's preset outfits worth listing: those not known to be empty (1812: John's 25-32 have no clothes).
     public static List<int> UsablePresets(int count,ISet<int> empty){ var l=new List<int>(); for(int i=0;i<count;i++) if(empty==null||!empty.Contains(i)) l.Add(i); return l; }
     public static readonly int[] JohnEmptyDefault={24,25,26,27,28,29,30,31};
@@ -331,6 +341,7 @@ internal sealed class CoopContract {
         Method("Looks","Apply",typeof(void),true,typeof(int),typeof(Appearance));
         Method("SettingsTab","SaveAppear",typeof(void),true,typeof(string),typeof(bool));
         Method("SettingsTab","Save",typeof(bool),true,typeof(string),typeof(string),typeof(string));
+        Method("PickList","Close",typeof(void),false);
         Method("PickList","Open",typeof(void),true,typeof(string),typeof(IList<(string,Action)>),typeof(Action),typeof(string),typeof(int),typeof(Action<int>),typeof(int));
         var color=typeof(System.Drawing.Color);
         Method("Ui","Box",typeof(void),true,typeof(float),typeof(float),typeof(float),typeof(float),color);
@@ -412,7 +423,8 @@ public sealed class JohnLook : Script {
         Tick+=PadTick;   // checks padMenu: the Settings tab can turn it on
         Tick+=TabTick;
         Tick+=GuiTick;   // 1.5.14 graphic panel: draws and reads the pad only while it is open
-        Log($"JohnLook 1.6.2 preview / gui={(gui?"Graphic":"List")} / menu={menuKey} alt={altMenuKey} pad={(padMenu?padName:"off")} / Ctrl+PageDown or Ctrl+PageUp / Ctrl+F8 capture, Shift+F8 apply, Ctrl+Shift+F8 undo");
+        Profile.Trace=Log;
+        Log($"JohnLook 1.6.3 preview / gui={(gui?"Graphic":"List")} / menu={menuKey} alt={altMenuKey} pad={(padMenu?padName:"off")} / Ctrl+PageDown or Ctrl+PageUp / Ctrl+F8 capture, Shift+F8 apply, Ctrl+Shift+F8 undo");
         CheckCoopContract(Environment.TickCount64);
         try { Profile.TrimLegacyBackups(Root); }
         catch(Exception ex) when(Recoverable(ex)){ Log("Backup cleanup: "+ex.GetBaseException().Message); }
@@ -431,10 +443,10 @@ public sealed class JohnLook : Script {
         } catch(Exception ex) when(Recoverable(ex)) { Log("Start style skipped: "+ex.GetBaseException().Message); }
     }
     // [Controls] Keybind (default Scroll Lock), AltKeybind (default F8, for keyboards without Scroll Lock;
-    // "None" turns it off) and PadMenu (controller buttons held ~1 s; D-pad down by default).
+    // "None" turns it off) and PadMenu (controller buttons held ~1 s; RB+D-pad down by default since 1.6.3).
     static (Keys main,Keys alt,bool pad) ReadControls() {
         string path=Path.Combine(Root,"JohnLook.ini");
-        Keys main=Keys.Scroll, alt=Keys.F8; bool pad=true;
+        Keys main=Keys.Scroll, alt=Keys.F8; bool pad=SetPadCombo(MenuTabs.DefaultPad);
         try {
             Directory.CreateDirectory(Root);
             if(!File.Exists(path)){
@@ -443,8 +455,9 @@ public sealed class JohnLook : Script {
                 writer.WriteLine("[Controls]");
                 writer.WriteLine("Keybind=ScrollLock");
                 writer.WriteLine("AltKeybind=F8      ; second menu key for laptops without Scroll Lock, None = off");
-                writer.WriteLine("PadMenu=DpadDown   ; controller, hold ~1 s: DpadDown, RBDown (RB+D-pad down), Select, L3R3, No");
+                writer.WriteLine("PadMenu="+MenuTabs.DefaultPad+"     ; controller, hold ~1 s: RBDown (RB+D-pad down), DpadDown (also the game's radar menu), Select, L3R3, No");
                 writer.WriteLine("Gui="+GuiNote(false));
+                Log("New JohnLook.ini: controller menu RB+D-pad down");
                 return (main,alt,pad);
             }
             bool controls=false;
@@ -460,8 +473,10 @@ public sealed class JohnLook : Script {
                 string value=line.Substring(equals+1).Split(new[]{";","#","//"},StringSplitOptions.None)[0].Trim();
                 if(name.Equals("Keybind",StringComparison.OrdinalIgnoreCase)) main=ParseKey(value,Keys.Scroll,"Keybind");
                 else if(name.Equals("AltKeybind",StringComparison.OrdinalIgnoreCase)) alt=ParseKey(value,Keys.F8,"AltKeybind");
-                else if(name.Equals("PadMenu",StringComparison.OrdinalIgnoreCase))
+                else if(name.Equals("PadMenu",StringComparison.OrdinalIgnoreCase)){
                     pad=SetPadCombo(value);
+                    if(MenuTabs.PadHint(value) is string hint) Log(hint);   // the user's choice stays as it is
+                }
                 else if(name.Equals("Gui",StringComparison.OrdinalIgnoreCase)) gui=GuiModel.ParseGraphic(value);
             }
         } catch(Exception ex) when(Recoverable(ex)){
@@ -485,8 +500,8 @@ public sealed class JohnLook : Script {
     // In play the D-pad reads as the game's own inputs, not the front-end ones (1812c: D-pad down never arrived).
     const uint RevealHud=0xCF8A4ECA, SelectRadarMode=0x0F39B3D4, ExpandRadar=0xCF0B11DE, PadDuck=0xDB096B85, PadLookBehind=0x9959A6F0;
     static readonly uint[] DownAny={FrontendDown,RevealHud,SelectRadarMode,ExpandRadar};
-    static uint[][] padCombo={DownAny};   // every group held; any input of a group counts
-    static string padName="D-pad down";
+    static uint[][] padCombo={new[]{FrontendRB},DownAny};   // every group held; any input of a group counts (default RBDown)
+    static string padName="RB+D-pad down";
     static bool SetPadCombo(string v) {
         switch(v.Trim().ToLowerInvariant()){
             case "no": case "off": case "0": case "false": return false;
@@ -529,10 +544,9 @@ public sealed class JohnLook : Script {
                 Log("Menu key received during "+blockedBy);
                 return;
             }
-            if(!(refresh&&ourList!=null&&ReferenceEquals(CurrentList(),ourList))&&Status<bool>("PickList","IsOpen")){
-                Log("Menu key received while another Co-op menu was open");
+            if(!(refresh&&ourList!=null&&ReferenceEquals(CurrentList(),ourList))&&Status<bool>("PickList","IsOpen")&&!MenuMayOpen(refresh))
                 return;
-            }
+            blockingList=null;
             if(gui){
                 string why=CoopUi.Bind();
                 if(why==null){ OpenGui(start); return; }
@@ -551,9 +565,49 @@ public sealed class JohnLook : Script {
         }
     }
 
+    // 1.6.3: a Co-op list is open (20 XII: every menu key after the first said "another Co-op menu was open").
+    // Ours: the menu key closes it (a toggle, also when Co-op stopped drawing it). Another one: named in the log; when the same
+    // list is still open StaleMenuMs after it was first seen, the next menu key closes it and opens JohnLook.
+    object blockingList; long blockingSince;
+    static string ListTitle(object list){
+        try{ return list?.GetType().GetField("_title",BindingFlags.Instance|BindingFlags.NonPublic)?.GetValue(list) as string??"?"; }
+        catch(Exception ex) when(Recoverable(ex)){ return "?"; }
+    }
+    static bool CloseCoopList(){
+        var close=CoopContract.Current.Find<MethodInfo>("PickList","Close",false);
+        if(close==null) return false;
+        close.Invoke(null,null);
+        return true;
+    }
+    bool MenuMayOpen(bool refresh){
+        if(refresh) return false;   // a refresh never replaces someone else's list
+        var current=CurrentList();
+        long now=Environment.TickCount64;
+        if(current!=null&&ReferenceEquals(current,ourList)){
+            bool closed=CloseCoopList();
+            ourList=null; reopenRow=-1;
+            Log(closed?"Menu closed (menu key pressed again)":"Menu key pressed again: this Co-op cannot close the list (B/Esc closes it)");
+            return false;
+        }
+        if(current==null){ blockingList=null; Log("Menu key received while a Co-op text prompt is open (finish or cancel it)"); return false; }
+        bool same=ReferenceEquals(current,blockingList);
+        if(!same){ blockingList=current; blockingSince=now; }
+        long age=now-blockingSince;
+        string title=ListTitle(current);
+        if(!MenuTabs.StaleMenu(same,age)){
+            Log($"Menu key received while another Co-op menu was open: '{title}' (seen {age/1000} s; closed by the menu key after {MenuTabs.StaleMenuMs/1000} s)");
+            Say($"Another Co-op menu is open ({title}). B/Esc closes it");
+            return false;
+        }
+        if(!CloseCoopList()){ Log($"Stuck Co-op menu '{title}' ({age/1000} s): this Co-op has no PickList.Close"); return false; }
+        Log($"Stuck Co-op menu '{title}' closed after {age/1000} s; opening JohnLook");
+        blockingList=null;
+        return true;
+    }
+
     // ---- tabs (1.5.13) ----
     int tab;
-    static string padSetting="DpadDown";
+    static string padSetting=MenuTabs.DefaultPad;
     MenuState ReadState(){
         var s=new MenuState{Foreign=foreignMode,Slot=slot,StyleSlot=styleSlot,Auto=auto,CompanionAuto=companionAuto,CompanionBody=companionBody,Pad=MenuTabs.PadLabel(padMenu?padSetting:"No"),Graphic=gui};
         int p=PLAYER.PLAYER_PED_ID();
@@ -645,7 +699,7 @@ public sealed class JohnLook : Script {
     }
     void NextPadMenu(){
         string next=MenuTabs.NextPad(padMenu?padSetting:"No");
-        WriteControl("PadMenu",next+"   ; controller, hold ~1 s: DpadDown, RBDown, Select, L3R3, No");
+        WriteControl("PadMenu",next+"   ; controller, hold ~1 s: RBDown, DpadDown (also the game's radar menu), Select, L3R3, No");
         padMenu=SetPadCombo(next); padSetting=padMenu?next:padSetting;
         Log($"Controller shortcut: {MenuTabs.PadLabel(next)}");
     }
@@ -658,7 +712,12 @@ public sealed class JohnLook : Script {
     }
     static readonly uint FrontendLB=Profile.Joaat("INPUT_FRONTEND_LB"), FrontendRBTab=Profile.Joaat("INPUT_FRONTEND_RB");
     void TabTick(object sender,EventArgs e){
-        if(ourList==null||PAD.IS_USING_KEYBOARD_AND_MOUSE(0)||!OurListOpen())return;
+        if(ourList==null)return;
+        if(!OurListOpen()){   // closed (B/Esc, a row, another list): forget it so no later check takes it for open
+            if(reopenRow<0&&pendingMenuAction==null){ ourList=null; Log("Menu closed"); }
+            return;
+        }
+        if(PAD.IS_USING_KEYBOARD_AND_MOUSE(0))return;
         // Co-op's list turns LB/RB into Q/E and ignores them; JohnLook reads the same frame's buttons.
         if(PAD.IS_DISABLED_CONTROL_JUST_PRESSED(0,FrontendLB))SwitchTab(-1);
         else if(PAD.IS_DISABLED_CONTROL_JUST_PRESSED(0,FrontendRBTab))SwitchTab(1);
@@ -1457,12 +1516,100 @@ public sealed class JohnLook : Script {
     object wardrobeBaseline,wardrobePreview;
     long scanAfter;
     string hybridBackup;
-    static bool CanRepair(int p,bool requireRender=true)=>p!=0 && ENTITY.DOES_ENTITY_EXIST(p) && !ENTITY.IS_ENTITY_DEAD(p) &&
-        PLAYER.IS_PLAYER_CONTROL_ON(PLAYER.PLAYER_ID()) && !HUD.IS_PAUSE_MENU_ACTIVE() &&
-        CAM.IS_GAMEPLAY_CAM_RENDERING() && !CAM.IS_SCREEN_FADED_OUT() && !CAM.IS_SCREEN_FADING_OUT() &&
-        RepairState(PED.IS_PED_ON_MOUNT(p),PED.IS_PED_IN_ANY_VEHICLE(p,false),PED.IS_PED_SWIMMING(p),PED.IS_PED_RAGDOLL(p),repairOnHorse) &&
-        !Status<bool>("MissionProbe","InMissionScene") &&
-        (!Status<bool>("Activities","Busy")||Status<bool>("MissionProbe","StoryMission")) && (!requireRender||PED.IS_PED_READY_TO_RENDER(p));
+    static bool CanRepair(int p,bool requireRender=true)=>RepairBlocker(p,requireRender)==null;
+    // 1.6.3: the same checks, naming the first that fails (the automatic repair logs why it waits: 20 XII it did nothing, silently).
+    static string RepairBlocker(int p,bool requireRender=true){
+        if(p==0||!ENTITY.DOES_ENTITY_EXIST(p)) return "no player ped";
+        if(ENTITY.IS_ENTITY_DEAD(p)) return "player dead";
+        if(!PLAYER.IS_PLAYER_CONTROL_ON(PLAYER.PLAYER_ID())) return "player control off";
+        if(HUD.IS_PAUSE_MENU_ACTIVE()) return "pause menu";
+        if(!CAM.IS_GAMEPLAY_CAM_RENDERING()) return "camera outside gameplay";
+        if(CAM.IS_SCREEN_FADED_OUT()||CAM.IS_SCREEN_FADING_OUT()) return "screen fade";
+        bool mounted=PED.IS_PED_ON_MOUNT(p), vehicle=PED.IS_PED_IN_ANY_VEHICLE(p,false), swimming=PED.IS_PED_SWIMMING(p), ragdoll=PED.IS_PED_RAGDOLL(p);
+        if(!RepairState(mounted,vehicle,swimming,ragdoll,repairOnHorse))
+            return vehicle?"in a vehicle":swimming?"swimming":ragdoll?"ragdoll":"on horseback ([Repair] OnHorse=No)";
+        if(Status<bool>("MissionProbe","InMissionScene")) return "mission scene";
+        if(Status<bool>("Activities","Busy")&&!Status<bool>("MissionProbe","StoryMission")) return "Co-op activity";
+        if(requireRender&&!PED.IS_PED_READY_TO_RENDER(p)) return "player ped not ready to render";
+        return null;
+    }
+    // ---- 1.6.3 diagnostics: why the automatic repair waits, and every change it reacts to ----
+    string gateReason="start", gateLogged; long gateSince, gateLoggedAt;
+    void Gate(string why){
+        if(why==gateReason) return;
+        long now=Environment.TickCount64;
+        if(why==null){
+            if(now-gateSince>=2000||gateReason=="start") Log($"Auto: watching{(gateReason=="start"?"":$" again (waited {(now-gateSince)/1000.0:0.0} s: {gateReason})")}");
+            gateLogged=null;
+        }else if(why!=gateLogged||now-gateLoggedAt>30000){ Log("Auto: waiting ("+why+")"); gateLogged=why; gateLoggedAt=now; }
+        gateReason=why; gateSince=now;
+    }
+    static string ChangeLine(int ped0,int ped,uint m0,uint m,int p0,int p,bool camp0,bool camp,bool horse0,bool horse,bool wardrobe0,bool wardrobe){
+        var parts=new List<string>();
+        if(ped0!=ped) parts.Add($"ped {ped0}->{ped}");
+        if(m0!=m) parts.Add($"model {m0:X8}->{m:X8}");
+        if(p0!=p) parts.Add($"preset {p0+1}->{p+1}");
+        if(camp0!=camp) parts.Add(camp?"camp set up":"camp packed");
+        if(horse0!=horse) parts.Add(horse?"mounted":"dismounted");
+        if(wardrobe0!=wardrobe) parts.Add(wardrobe?"wardrobe opened":"wardrobe closed");
+        return "Change: "+string.Join(", ",parts);
+    }
+    // Arthur's head on PLAYER_THREE after a stable change outside the wardrobe and story missions: the game dressed us (saddlebag).
+    static bool DressedByGame(uint model,uint head,bool resetOutfit,uint wardrobeModel,bool hasClothes,bool sameClothes,bool storyMission)=>
+        model==Profile.John&&ArthurHead(head)&&!resetOutfit&&wardrobeModel==0&&hasClothes&&!sameClothes&&!storyMission;
+
+    // ---- 1.6.3: the game put the story character back while Co-op Appear as names another one (20 XII: saddlebag -> Arthur,
+    // John's voice and RDR1 animations). Co-op wears it again by itself unless its rapid-reset latch stopped it; after 3 s
+    // JohnLook clears that latch through Co-op's selector (Want 0, then the model), up to 3 times until it stays on for 30 s.
+    static bool NeedAppearAsAgain(uint wanted,uint current,uint story,bool swapped,bool scene,bool wardrobeOpen,int tries)=>
+        wanted!=0&&Profile.ManagedModel(wanted)&&current!=0&&current!=wanted&&current==story&&!swapped&&!scene&&!wardrobeOpen&&tries<3;
+    int appearAsTries; long appearAsAt, appearAsLostSince, appearAsOnSince;
+    bool AppearAsLost(long now,int ped,uint model,bool managed,bool wardrobe){
+        if(managed){
+            appearAsLostSince=0;
+            if(appearAsOnSince==0) appearAsOnSince=now;
+            else if(now-appearAsOnSince>30000) appearAsTries=0;
+            return false;
+        }
+        appearAsOnSince=0;
+        if(wardrobeModel!=0||now<appearAsAt){ appearAsLostSince=0; return false; }   // the wardrobe has its own request
+        uint wanted=WantedModel(), story=Status<uint>("SelfLook","RealStoryModel");
+        bool scene=Status<bool>("MissionProbe","InMissionScene")||Status<bool>("MissionProbe","StoryMission");
+        if(!NeedAppearAsAgain(wanted,model,story,false,scene,wardrobe,appearAsTries)||!CanRepair(ped)){ appearAsLostSince=0; return false; }
+        if(appearAsLostSince==0){ appearAsLostSince=now; Log($"Appear as {wanted:X8} not worn: we are the story character {model:X8} (waiting 3 s for Co-op)"); return false; }
+        if(now-appearAsLostSince<3000) return false;
+        var want=CoopMethod("SelfLook","Want");
+        want.Invoke(null,new object[]{0u});
+        want.Invoke(null,new object[]{wanted});
+        appearAsTries++; appearAsAt=now+4000; appearAsLostSince=0;
+        resetOutfit=repairOutfit=true;   // the whole look follows on the new ped (face, hair, beard, body, last outfit)
+        Log($"Appear as lost: asked Co-op to wear {wanted:X8} again (try {appearAsTries}/3)");
+        return true;
+    }
+
+    // ---- 1.6.3: Arthur after coming back from another character (3e/3g: shaved or a hole in the beard). Co-op puts back the
+    // look it kept when we left Arthur; 2.5 s later JohnLook compares, logs Arthur's face and beard pieces, and puts that
+    // look on once more if pieces of it are missing.
+    long arthurCheckAt; bool arthurChecked; uint dressedLogged;
+    void ArthurReturnCheck(long now,int ped){
+        if(arthurChecked||arthurCheckAt==0||now<arthurCheckAt) return;
+        if(Status<bool>("SelfLook","Swapped")||!CanRepair(ped)) return;
+        arthurChecked=true;
+        try{
+            var own=CoopStoryLook();
+            var (current,cats)=CaptureCats(ped);
+            for(int i=0;i<cats.Length;i++) if(Face(cats[i])) Log(TagLine("arthur",cats[i],current.Tags[i]));
+            if(own.Tags==null||own.Tags.Count==0||own.Model!=Profile.Arthur){ Log($"Arthur: {current.Tags.Count} pieces; Co-op kept no Arthur look to compare"); return; }
+            var missing=own.Tags.Where(t=>!current.Tags.Any(c=>SameTag(c,t))).ToList();
+            if(missing.Count==0){ Log($"Arthur: look matches the one Co-op kept ({current.Tags.Count} pieces, {cats.Count(Face)} face and beard)"); return; }
+            foreach(var t in missing) Log(TagLine("arthur-missing",0,t));
+            uint head=HeadOf(current,cats);
+            if(head==0||!own.Tags.Any(t=>t.Drawable==head)){ Log($"Arthur: {missing.Count} pieces differ from the kept look and the head is another ({head:X8}): left as it is"); return; }
+            CoopMethod("Looks","Apply").Invoke(null,new object[]{ped,own});
+            lastAction=now;
+            Log($"Arthur: {missing.Count} pieces of the look Co-op kept were missing (beard, hair?): put on again ({own.Tags.Count} pieces)");
+        }catch(Exception ex) when(Recoverable(ex)){ Log("Arthur check: "+ex.GetBaseException().Message); }
+    }
     static int SafePed(){
         int p=PLAYER.PLAYER_PED_ID();
         return CanRepair(p)&&ENTITY.GET_ENTITY_MODEL(p)==Profile.John&&Status<bool>("SelfLook","Swapped")?p:0;
@@ -1498,12 +1645,17 @@ public sealed class JohnLook : Script {
         if(wornLooks.TryGetValue(key,out var stored))return (WornLook)stored;
         if(!checkedLastLooks.Add(key))return null;
         string path=LastLookPath(Root,key.model,key.preset);
-        if(!File.Exists(path))return null;
+        if(!File.Exists(path)){ Log($"Last outfit: none saved for {key.model:X8} preset {key.preset+1} ({Path.GetFileName(path)})"); return null; }
         try {
             var outfit=Profile.Read(path);
             if(outfit.Model!=key.model)throw new InvalidDataException("Model mismatch");
-            var look=new WornLook(outfit,null);
+            // 1.6.3: the categories saved with it (.cats) let John's own body go back under game clothes after a restart.
+            uint[] cats=null;
+            try{ if(File.Exists(path+".cats")){ var c=ReadCats(path); if(c.Length==outfit.Tags.Count)cats=c; } }
+            catch(Exception ex) when(Recoverable(ex)){ Log($"Last outfit categories ignored: {ex.GetBaseException().Message}"); }
+            var look=new WornLook(outfit,cats);
             wornLooks[key]=look;
+            Log($"Last outfit loaded: {Path.GetFileName(path)}, ID={outfit.Signature():X8}, pieces={outfit.Tags.Count}, categories={(cats!=null?"yes":"no")}");
             return look;
         }catch(Exception ex) when(Recoverable(ex)){
             Log($"Last outfit ignored ({Path.GetFileName(path)}): {ex.GetBaseException().Message}");
@@ -1734,6 +1886,9 @@ public sealed class JohnLook : Script {
             bool newPedOrPreset=ped!=observedPed||model!=observedModel||preset!=observedPreset;
             bool wardrobeChanged=wardrobe!=inWardrobe;
             if(newPedOrPreset||camp!=inCamp||onHorse!=mounted||wardrobeChanged){
+                Log(ChangeLine(observedPed,ped,observedModel,model,observedPreset,preset,inCamp,camp,mounted,onHorse,inWardrobe,wardrobe)+
+                    $" (swapped={managed||Status<bool>("SelfLook","Swapped")}, appear as {WantedModel():X8})");
+                if(model==Profile.Arthur&&(model!=observedModel||ped!=observedPed)){ arthurCheckAt=now+2500; arthurChecked=false; }
                 resetOutfit|=ped!=observedPed||model!=observedModel||camp!=inCamp||(inWardrobe&&!wardrobe);
                 if(ped!=observedPed||model!=observedModel||camp!=inCamp||(inWardrobe&&!wardrobe))whistlePed=0;
                 repairOutfit=true;
@@ -1748,7 +1903,13 @@ public sealed class JohnLook : Script {
                 rejectedLook=0;
             }
             observedPed=ped; observedModel=model; observedPreset=preset; inCamp=camp; mounted=onHorse; inWardrobe=wardrobe;
-            if(!managed||(model==Profile.John&&!auto)||wardrobe||wheelHeld||verifyAt!=0||now-lastAction<2200||!CanRepair(ped,false)){
+            if(AppearAsLost(now,ped,model,managed,wardrobe))return;
+            if(!managed&&model==Profile.Arthur)ArthurReturnCheck(now,ped);
+            string gate=!managed?(model==0?"no player ped":!Profile.ManagedModel(model)?$"model {model:X8} not handled":"Co-op Appear as not worn")
+                :model==Profile.John&&!auto?"automatic repair off":wardrobe?"wardrobe open":wheelHeld?"item wheel held"
+                :verifyAt!=0||now-lastAction<2200?"":RepairBlocker(ped,false);
+            if(gate!=null){
+                if(gate.Length>0)Gate(gate);   // "" = a JohnLook action settling (not logged)
                 if(restoreLook==null)sampleLook=null;
                 return;
             }
@@ -1758,13 +1919,17 @@ public sealed class JohnLook : Script {
             bool recoveringSadie=model==Profile.Sadie&&wardrobeModel==model;
             int count=PED._GET_NUM_COMPONENTS_IN_PED(ped);
             if(recoveringSadie&&restoreLook==null&&(!ready||count<5)&&RecoverSadie(now,ped,preset,ready,false,LastLook(key)))return;
-            if(!ready)return;
+            if(!ready){ Gate("player ped not ready to render"); return; }
+            Gate(null);
             if(jackPresetUntil!=0&&ApplySavedJackPreset(now,model,preset))return;
             if(NeedsCharlesWhistle(model,managed,ped,whistlePed))ConfigureCharlesWhistle(ped);
 
             uint nativeOutfit=PED._GET_PED_META_OUTFIT_HASH(ped);
-            if(nativeOutfit!=0&&observedNativeOutfit!=0&&nativeOutfit!=observedNativeOutfit&&restoreLook==null&&
-               (!resetOutfit||now<nativeOutfitUntil)){
+            bool hashWindow=nativeOutfit!=0&&observedNativeOutfit!=0&&nativeOutfit!=observedNativeOutfit&&restoreLook==null&&
+               (!resetOutfit||now<nativeOutfitUntil);
+            if(observedNativeOutfit!=0&&nativeOutfit!=observedNativeOutfit)
+                Log($"Native outfit hash {observedNativeOutfit:X8} -> {nativeOutfit:X8} on {model:X8} ({(hashWindow?"selection window open":restoreLook!=null?"JohnLook restoring":"after a ped, camp or wardrobe change")})");
+            if(hashWindow){
                 nativeOutfitUntil=now+NativeOutfitWindow;
                 nativeHashSelectionUntil=nativeOutfitUntil;
             }
@@ -1773,7 +1938,7 @@ public sealed class JohnLook : Script {
             if(!piecesChanged&&now<captureAfter&&now>=nativeOutfitUntil&&restoreLook==null&&!repairOutfit&&selectedLook!=key)return;
 
             var (current,cats)=CaptureCats(ped);
-            if(current.Tags.Count!=count)return;
+            if(current.Tags.Count!=count){ Gate($"look read {current.Tags.Count} of {count} pieces"); return; }
             uint sig=Fingerprint(current);
             var known=LastLook(key);
             if(recoveringSadie&&restoreLook==null){
@@ -1789,6 +1954,16 @@ public sealed class JohnLook : Script {
             bool sameJohnInWardrobe=model==Profile.John&&ped==wardrobeEntryPed&&wardrobePreview==null;
             bool nativeSelection=ConfirmNativeSelection(outfitWindow,wardrobeModel==0||sameJohnInWardrobe,
                 ClothingPieces(cats)>0,known?.Categories!=null,sameClothes,now<nativeHashSelectionUntil);
+            // 1.6.3: the saddlebag puts Arthur's outfit, head and body included, on PLAYER_THREE (20 XII: "Arthur", John's voice).
+            // Co-op only ever dresses John with John's head, so Arthur's head on John after a stable change is the game dressing
+            // us: a selection to keep (remembered as the last outfit), with John's face and body put back under the new clothes.
+            uint wornHead=HeadOf(current,cats);
+            if(!nativeSelection&&DressedByGame(model,wornHead,resetOutfit,wardrobeModel,ClothingPieces(cats)>0,sameClothes,
+                   Status<bool>("MissionProbe","StoryMission"))&&
+               sampleLook is WornLook seen&&SameAppearance(seen.Outfit,current)){
+                nativeSelection=true;
+                if(sig!=dressedLogged){ dressedLogged=sig; Log($"Game outfit with Arthur's head {wornHead:X8} on John (saddlebag?): taken as the new outfit, John's face and body back"); }
+            }
             if(nativeSelection&&restoreLook is Appearance pending&&
                (sampleLook is WornLook before && !SameAppearance(Clothing(before.Outfit,before.Categories),Clothing(current,cats)))&&
                !SameAppearance(current,pending)) restoreLook=null;
@@ -1853,14 +2028,17 @@ public sealed class JohnLook : Script {
                     catch(InvalidDataException ex){ Log("Cached John outfit: "+ex.Message); }
                 }
             }else if(model==Profile.John){
-                if(!cats.Contains(Head))return;
+                if(!cats.Contains(Head)){ Gate("John's look has no head piece the repair knows"); return; }
                 var face=ReadOrCaptureNativeFace(ped,current,cats);
                 bool useSkin=known?.Categories!=null&&(sameClothes||nativeSelection||ArthurHead(head));
                 target=JohnBody(current,cats,face,known?.Outfit??default,known?.Categories,useSkin);
             }else if(known!=null&&(foreignHead||(sameClothes&&(repairOutfit||outfitWindow))))target=known.Outfit;
             else if(foreignHead)return;
 
-            if(nativeSelection){ selectedLook=key; nativeOutfitUntil=nativeHashSelectionUntil=0; }
+            if(nativeSelection){
+                Log($"Outfit selection seen on {model:X8} preset {preset+1} ({(wardrobeClothes!=null?"wardrobe":now<nativeHashSelectionUntil?"outfit hash changed":outfitWindow?"wheel, wardrobe or hash window":"game outfit on John")}); it becomes the last outfit once it settles");
+                selectedLook=key; nativeOutfitUntil=nativeHashSelectionUntil=0;
+            }
             bool reapply=(repairOutfit&&known!=null)||nativeSelection;
             resetOutfit=repairOutfit=false;
             if(!reapply&&SameAppearance(current,target)){
@@ -1884,6 +2062,8 @@ public sealed class JohnLook : Script {
         if(selectedLook!=key)return;
         string path=LastLookPath(Root,key.model,key.preset);
         Profile.Save(path,look.Outfit);
+        try{ if(look.Categories!=null&&look.Categories.Length==look.Outfit.Tags.Count)SaveCats(path,look.Categories); }
+        catch(Exception ex) when(Recoverable(ex)){ Log("Last outfit categories not saved: "+ex.GetBaseException().Message); }
         selectedLook=null;
         Log($"Last outfit saved: {Path.GetFileName(path)}, ID={look.Outfit.Signature():X8}");
     }
