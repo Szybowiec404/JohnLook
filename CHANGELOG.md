@@ -1,5 +1,9 @@
 # JohnLook changelog
 
+## 1.6.4 Preview (20 XII 01:25 test: Appear as empty, menu not drawn)
+- Root cause of the silent repair, the stuck menu flag and the invisible menu since 1.6.0: Co-op's loader reads JohnLook.dll's types before RDR2Coop.dll is loaded (name order, `GetTypes()` at once). 1.6.0's `WornLook` held an `Appearance` struct field, so RDR2Coop resolved early and a second copy with its own statics loaded. JohnLook read that copy (`Swapped` false, `AppearAs` empty) and opened its menu in a `PickList` that nothing draws.
+- No JohnLook field holds a Co-op struct any more (`WornLook` boxes its outfit; wardrobe and Arthur checks use loops instead of capturing lambdas). The dry test loads JohnLook.dll into a probe context and fails if its types ask for RDR2Coop. At startup the log says whether JohnLook sees one Co-op in its own load context, or warns about a second copy.
+
 ## 1.6.3 Preview (fixes from the 20 XII solo test)
 - Menu: the menu key closes JohnLook's own list when it is already open (20 XII: every later press said "another Co-op menu was open"). Another Co-op list is named in the log and on screen; if the same list is still open 15 s after it was first seen, the next menu key closes it (`PickList.Close`) and opens JohnLook. A closed list is forgotten at once, so a stale reference cannot block the next menu.
 - Controller: new `JohnLook.ini` files use `PadMenu=RBDown` (RB+D-pad down), because D-pad down alone also opens the game's radar menu and slowed the game. An existing `DpadDown` is kept, with a hint in the log; a missing `PadMenu` line uses RB+D-pad down.

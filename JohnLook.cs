@@ -424,7 +424,7 @@ public sealed class JohnLook : Script {
         Tick+=TabTick;
         Tick+=GuiTick;   // 1.5.14 graphic panel: draws and reads the pad only while it is open
         Profile.Trace=Log;
-        Log($"JohnLook 1.6.3 preview / gui={(gui?"Graphic":"List")} / menu={menuKey} alt={altMenuKey} pad={(padMenu?padName:"off")} / Ctrl+PageDown or Ctrl+PageUp / Ctrl+F8 capture, Shift+F8 apply, Ctrl+Shift+F8 undo");
+        Log($"JohnLook 1.6.4 preview / gui={(gui?"Graphic":"List")} / menu={menuKey} alt={altMenuKey} pad={(padMenu?padName:"off")} / Ctrl+PageDown or Ctrl+PageUp / Ctrl+F8 capture, Shift+F8 apply, Ctrl+Shift+F8 undo");
         CheckCoopContract(Environment.TickCount64);
         try { Profile.TrimLegacyBackups(Root); }
         catch(Exception ex) when(Recoverable(ex)){ Log("Backup cleanup: "+ex.GetBaseException().Message); }
@@ -1023,6 +1023,16 @@ public sealed class JohnLook : Script {
         try{
             var api=CoopContract.Current;
             coopChecked=true;
+            // 1.6.4: the Co-op JohnLook talks to must be the one running (the same load context as JohnLook), not a second copy.
+            try{
+                var bound=typeof(RDR2Coop.Mod.CoopScript).Assembly;
+                var ours=System.Runtime.Loader.AssemblyLoadContext.GetLoadContext(typeof(JohnLook).Assembly);
+                var copies=AppDomain.CurrentDomain.GetAssemblies().Count(a=>a.GetName().Name=="RDR2Coop");
+                var boundCtx=System.Runtime.Loader.AssemblyLoadContext.GetLoadContext(bound);
+                if(copies>1||!ReferenceEquals(boundCtx,ours))
+                    Log($"WARNING: {copies} copies of RDR2Coop are loaded; JohnLook uses the one in '{boundCtx?.Name}', JohnLook is in '{ours?.Name}'. Appear as, the menu and the repair will not see the running Co-op.");
+                else Log($"Co-op {api.Version}: one copy, same load context ('{ours?.Name}')");
+            }catch(Exception ex) when(Recoverable(ex)){ Log("Co-op copy check: "+ex.GetBaseException().Message); }
             if(api.Missing.Count>0)Log($"Co-op {api.Version} is incompatible with parts of JohnLook: {string.Join(", ",api.Missing)}");
             return true;
         }catch(Exception ex) when(Recoverable(ex)){
@@ -1495,9 +1505,18 @@ public sealed class JohnLook : Script {
     static bool ScriptRunning(uint script)=>SCRIPTS.GET_NUMBER_OF_THREADS_RUNNING_THE_SCRIPT_WITH_THIS_HASH(script)>0;
     static int CoopOutfit()=>(int)CoopContract.Current.Find<FieldInfo>("SelfLook","_outfit").GetValue(null);
     // Keep Co-op-dependent metadata out of the script's instance fields.
+    // 1.6.4: no field of a Co-op type anywhere in JohnLook, nested and compiler-made classes included (lambdas capturing an
+    // Appearance or MetaTag make one). Co-op's loader reads JohnLook.dll's types before RDR2Coop.dll is loaded; a field of
+    // the Appearance struct made it load a second RDR2Coop with its own statics (20 XII: Appear as empty, menu never drawn).
+    // The dry test checks it. Boxed here: the property's signature is only read when the method runs.
     sealed class WornLook(Appearance outfit,uint[] categories) {
-        public readonly Appearance Outfit=outfit;
+        readonly object outfit=outfit;
+        public Appearance Outfit=>(Appearance)outfit;
         public readonly uint[] Categories=categories;
+    }
+    static bool HasTag(List<MetaTag> tags,MetaTag tag,bool garmentOnly){
+        foreach(var t in tags) if(garmentOnly?SameGarment(t,tag):SameTag(t,tag)) return true;
+        return false;
     }
     readonly Dictionary<(uint model,int preset),object> wornLooks=new();
     readonly HashSet<(uint model,int preset)> checkedLastLooks=new();
@@ -1600,11 +1619,13 @@ public sealed class JohnLook : Script {
             var (current,cats)=CaptureCats(ped);
             for(int i=0;i<cats.Length;i++) if(Face(cats[i])) Log(TagLine("arthur",cats[i],current.Tags[i]));
             if(own.Tags==null||own.Tags.Count==0||own.Model!=Profile.Arthur){ Log($"Arthur: {current.Tags.Count} pieces; Co-op kept no Arthur look to compare"); return; }
-            var missing=own.Tags.Where(t=>!current.Tags.Any(c=>SameTag(c,t))).ToList();
+            var missing=new List<MetaTag>();
+            foreach(var t in own.Tags) if(!HasTag(current.Tags,t,false)) missing.Add(t);
             if(missing.Count==0){ Log($"Arthur: look matches the one Co-op kept ({current.Tags.Count} pieces, {cats.Count(Face)} face and beard)"); return; }
             foreach(var t in missing) Log(TagLine("arthur-missing",0,t));
             uint head=HeadOf(current,cats);
-            if(head==0||!own.Tags.Any(t=>t.Drawable==head)){ Log($"Arthur: {missing.Count} pieces differ from the kept look and the head is another ({head:X8}): left as it is"); return; }
+            bool sameHead=false; foreach(var t in own.Tags) sameHead|=t.Drawable==head;
+            if(head==0||!sameHead){ Log($"Arthur: {missing.Count} pieces differ from the kept look and the head is another ({head:X8}): left as it is"); return; }
             CoopMethod("Looks","Apply").Invoke(null,new object[]{ped,own});
             lastAction=now;
             Log($"Arthur: {missing.Count} pieces of the look Co-op kept were missing (beard, hair?): put on again ({own.Tags.Count} pieces)");
@@ -1673,14 +1694,19 @@ public sealed class JohnLook : Script {
     static bool ConfirmWardrobeOutfit(Appearance entry,Appearance preview,Appearance story,uint[] categories){
         if(entry.Model!=preview.Model||story.Model!=preview.Model||entry.Tags==null||story.Tags==null||
            preview.Tags==null||preview.Tags.Count!=categories.Length||SameAppearance(entry,story))return false;
-        var clothes=preview.Tags.Where((t,i)=>categories[i]!=0&&!CompanionPart(categories[i],true)).ToArray();
-        if(clothes.Length==0)return false;
+        var clothes=new List<MetaTag>();
+        for(int i=0;i<categories.Length;i++) if(categories[i]!=0&&!CompanionPart(categories[i],true)) clothes.Add(preview.Tags[i]);
+        if(clothes.Count==0)return false;
         if(SameAppearance(story,preview))return true;
         // The accepted story outfit can pick up dirt, another face or a different material during the swap.
         // Require a changed garment to survive the return so a cancelled preview is never treated as a selection.
-        return clothes.All(p=>story.Tags.Any(t=>SameGarment(t,p)))&&clothes.Any(p=>
-            !entry.Tags.Any(t=>SameGarment(t,p))||
-            (!entry.Tags.Any(t=>SameTag(t,p))&&story.Tags.Any(t=>SameTag(t,p))));
+        // (Loops, not lambdas: a lambda capturing these would put a Co-op struct in a field, see WornLook.)
+        bool changed=false;
+        foreach(var p in clothes){
+            if(!HasTag(story.Tags,p,true)) return false;
+            if(!HasTag(entry.Tags,p,true)||(!HasTag(entry.Tags,p,false)&&HasTag(story.Tags,p,false))) changed=true;
+        }
+        return changed;
     }
     void WheelTick(object sender,EventArgs e){
         if(observedPreset<0)return;

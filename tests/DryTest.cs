@@ -185,8 +185,33 @@ static class DryTest {
         }
         return c;
     }
+    // 1.6.4: Co-op's loader puts every RDR2Coop\*.dll into one context in name order and calls GetTypes() on each at once:
+    // JohnLook.dll comes before RDR2Coop.dll. A JohnLook type whose layout needs a Co-op type (a field of the Appearance struct)
+    // makes RDR2Coop resolve before the live copy is there, so a second copy with its own statics loads (20 XII: Swapped
+    // false, Appear as empty, the menu opened in the copy and never drawn). Loading JohnLook's types must not touch RDR2Coop.
+    sealed class LoaderProbe : System.Runtime.Loader.AssemblyLoadContext {
+        public readonly List<string> Asked=new();
+        public LoaderProbe():base("probe",isCollectible:true){}
+        protected override Assembly Load(AssemblyName name){ Asked.Add(name.Name); return null; }
+    }
+    static void LoaderOrderTest(string dll){
+        var probe=new LoaderProbe();
+        using(var s=new MemoryStream(File.ReadAllBytes(dll))){
+            var a=probe.LoadFromStream(s);
+            var types=a.GetTypes();
+            Check(!probe.Asked.Contains("RDR2Coop"),"loader order: JohnLook's types load without RDR2Coop (asked: "+string.Join(",",probe.Asked.Distinct())+")");
+            var offenders=types.SelectMany(t=>t.GetFields(BindingFlags.Instance|BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic|BindingFlags.DeclaredOnly)
+                    // value-type fields need their layout at type load (reference fields such as cached Predicate<MetaTag> don't;
+                    // 1.5.16 had those and bound the live Co-op)
+                    .Where(f=>f.FieldType.IsValueType&&(f.FieldType.Assembly.GetName().Name=="RDR2Coop"||f.FieldType.GenericTypeArguments.Any(g=>g.Assembly.GetName().Name=="RDR2Coop")))
+                    .Select(f=>t.Name+"."+f.Name)).ToList();
+            Check(offenders.Count==0,"no JohnLook field holds a Co-op type"+(offenders.Count>0?": "+string.Join(", ",offenders):""));
+        }
+        probe.Unload();
+    }
     static int Main(string[] args){
         string dll=args[0], data=args[1];
+        LoaderOrderTest(dll);
         var asm=Assembly.LoadFrom(dll);
         var jl=asm.GetType("Piec.JohnLook",true); var prof=asm.GetType("Piec.Profile",true);
         const BindingFlags S=BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.Public;
