@@ -1,4 +1,4 @@
-// JohnLook for RDR2 Co-op 0.9.3. Local John appearance repair, including during story missions.
+﻿// JohnLook for RDR2 Co-op 0.9.3. Local John appearance repair, including during story missions.
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -461,7 +461,7 @@ public sealed class JohnLook : Script {
         Tick+=TabTick;
         Tick+=GuiTick;   // 1.5.14 graphic panel: draws and reads the pad only while it is open
         Profile.Trace=Log;
-        Log($"JohnLook 1.6.9 preview / gui={(gui?"Graphic":"List")} / menu={menuKey} alt={altMenuKey} pad={(padMenu?padName:"off")} / Ctrl+PageDown or Ctrl+PageUp / Ctrl+F8 capture, Shift+F8 apply, Ctrl+Shift+F8 undo");
+        Log($"JohnLook 1.6.10 preview / gui={(gui?"Graphic":"List")} / menu={menuKey} alt={altMenuKey} pad={(padMenu?padName:"off")} / Ctrl+PageDown or Ctrl+PageUp / Ctrl+F8 capture, Shift+F8 apply, Ctrl+Shift+F8 undo");
         CheckCoopContract(Environment.TickCount64);
         try { Profile.TrimLegacyBackups(Root); }
         catch(Exception ex) when(Recoverable(ex)){ Log("Backup cleanup: "+ex.GetBaseException().Message); }
@@ -964,13 +964,27 @@ public sealed class JohnLook : Script {
     internal static float BarDelta(float saved,float current,float maximum)=>
         float.IsFinite(saved)&&float.IsFinite(current)&&float.IsFinite(maximum)&&saved>=0&&current>=0&&maximum>0
         ?Math.Clamp(Math.Min(saved,maximum)-current,-1000f,1000f):0;
+    // 1.6.10 (test run 2, 14:52:06): Sadie and Charles have no player attributes: cores read -2147483648, Dead Eye 0, stamina
+    // of another scale. Such a reading never replaces the last good snapshot (else the way back to John restores those).
+    internal static bool ValidStats(int health,int max,int[] cores,float deadEye){
+        if(health<=0||max<=0||health>max||!float.IsFinite(deadEye)||deadEye<0) return false;
+        foreach(int c in cores) if(c<0||c>100) return false;
+        return true;
+    }
+    bool StatsReadable(int ped,string why){
+        var c=new int[3]; for(int i=0;i<3;i++) c[i]=ATTRIBUTE._GET_ATTRIBUTE_CORE_VALUE(ped,i);
+        bool ok=ValidStats(ENTITY.GET_ENTITY_HEALTH(ped),ENTITY.GET_ENTITY_MAX_HEALTH(ped,false),c,PLAYER._SPECIAL_ABILITY_GET_AMOUNT_CACHED(PLAYER.PLAYER_ID()));
+        if(!ok&&ped!=statsRejectedPed){ statsRejectedPed=ped; Log($"Stats of ped {ped} ({ENTITY.GET_ENTITY_MODEL(ped):X8}) not taken ({why}): cores {c[0]}/{c[1]}/{c[2]}; the last good snapshot is kept"); }
+        return ok;
+    }
+    int statsRejectedPed;
     void CaptureSwitch(uint target){
         int ped=PLAYER.PLAYER_PED_ID();
         switchUntil=0;
         if(ped==0||!ENTITY.DOES_ENTITY_EXIST(ped)||ENTITY.IS_ENTITY_DEAD(ped)||!PED.IS_PED_HUMAN(ped)) return;
         // A second selection while a swap is settling retains the original snapshot.
         long now=Environment.TickCount64;
-        if(abilityRestoreAt==0||abilityRestores>0||!carryStats||now-capturedAt>5000){
+        if((abilityRestoreAt==0||abilityRestores>0||!carryStats||now-capturedAt>5000)&&StatsReadable(ped,"Play as")){
             savedHealth=ENTITY.GET_ENTITY_HEALTH(ped);
             previousMax=ENTITY.GET_ENTITY_MAX_HEALTH(ped,false);
             previousStamina=PED._GET_PED_STAMINA(ped);
@@ -1054,7 +1068,7 @@ public sealed class JohnLook : Script {
                 abilityRestoreAt=abilityRestores<3?now+1500:0;
                 return;
             }
-            if(now<=switchUntil)return;
+            if(now<=switchUntil||!StatsReadable(ped,"periodic"))return;
             savedHealth=ENTITY.GET_ENTITY_HEALTH(ped);
             for(int i=0;i<3;i++) savedCores[i]=ATTRIBUTE._GET_ATTRIBUTE_CORE_VALUE(ped,i);
             savedDeadEye=PLAYER._SPECIAL_ABILITY_GET_AMOUNT_CACHED(player);
@@ -1173,11 +1187,15 @@ public sealed class JohnLook : Script {
     (uint model,int preset,long at) presetCheck;
     static HashSet<int> EmptyPresetsFor(uint model){
         if(model==0) return new HashSet<int>();
+        // 1.6.10: all 14 outfits of player_jack.ymt have clothes; 1.6.9b marked every one empty (test run 2): never skip one
+        if(model==Profile.OlderJack) return new HashSet<int>();
         string v=ReadIni("Presets",model==Profile.John?"John":model.ToString("X8"),null);
         return v!=null?MenuTabs.ParseList(v):model==Profile.John?new HashSet<int>(MenuTabs.JohnEmptyDefault):new HashSet<int>();
     }
     // Clothes = pieces that are neither face (Face(): head, hair, beard, eyes, teeth...) nor body skin.
-    static int ClothingPieces(uint[] cats)=>cats.Count(c=>c!=0&&!CompanionPart(c,true));
+    // 1.6.10: since 1.6.9 a piece JohnLook does not know has category 0, and that is a garment (test run 2: Jack's presets
+    // 11 and 14 read "0 clothing" with 18 and 23 pieces and were put on the empty list, until only the fallback was left).
+    internal static int ClothingPieces(uint[] cats)=>cats.Count(c=>!CompanionPart(c,true));
     // John's unknown drawables deliberately have no category. After a validated
     // capture they still count as outfit pieces for native wardrobe detection.
     static int NativeClothingPieces(uint model,uint[] cats)=>model==Profile.John

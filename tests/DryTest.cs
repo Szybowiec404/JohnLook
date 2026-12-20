@@ -107,8 +107,8 @@ static class DryTest {
         Check(Clothes(new[]{0x378AD10Cu,Jo("bodies_upper"),Jo("shirts_full"),Jo("pants"),Jo("boots")})==3,"shirt, pants, boots: three clothing pieces");
         int NativeClothes(uint m,uint[] c)=>(int)jlT.GetMethod("NativeClothingPieces",SS).Invoke(null,new object[]{m,c});
         var saddleCategories=new[]{0x378AD10Cu,0x864B03AEu,Jo("bodies_upper"),0u,0u};
-        Check(NativeClothes(0x00B69710u,saddleCategories)==2&&NativeClothes(0x0D7114C9u,saddleCategories)==0,
-              "unknown garment tags count in John's saddlebag capture only");
+        Check(NativeClothes(0x00B69710u,saddleCategories)==2&&NativeClothes(0x0D7114C9u,saddleCategories)==2,
+              "unknown garment tags count as clothes (1.6.10: no native categories for any model since 1.6.9)");
         GuiTests(asm,tabs,Rows,State);
     }
 
@@ -391,6 +391,16 @@ static class DryTest {
               !Source(0x00B69710u,0xC266C5FAu,new uint[]{HeadCat,Cloth,Up})&&!Source(0x0D7114C9u,0xC266C5FAu,bodyCats)&&
               !Source(0x00B69710u,0xC266C5FAu,new uint[]{HeadCat,Up,Up,Low}),
               "John's body is learned only from PLAYER_THREE with John's head and exactly one upper and one lower body");
+        // 1.6.10 (test run 2): a companion's stats never replace the snapshot; garments of category 0 count as clothes.
+        {
+            bool VS(int h,int m,int[] c,float d)=>(bool)jl.GetMethod("ValidStats",S).Invoke(null,new object[]{h,m,c,d});
+            Check(VS(150,150,new[]{100,75,75},42f)&&!VS(150,1200,new[]{int.MinValue,0,0},0f)&&!VS(0,150,new[]{100,75,75},42f)&&
+                  !VS(200,150,new[]{100,75,75},42f)&&!VS(150,150,new[]{100,75,75},float.NaN)&&!VS(150,150,new[]{101,75,75},1f),
+                  "stats snapshot: Sadie's reading (cores -2147483648, 14:52:06) and other bad values are refused");
+            int CP(uint[] c)=>(int)jl.GetMethod("ClothingPieces",S).Invoke(null,new object[]{c});
+            Check(CP(new uint[]{0x378AD10Cu,0x864B03AEu,0,0,0,0x0B3966C9u})==3&&CP(new uint[]{0x378AD10Cu,0x864B03AEu})==0,
+                  "clothing count: unknown (category 0) pieces are garments (Jack presets 11 and 14 read '0 clothing')");
+        }
         // 1.6.9: categories by asset name (Charles's pieces seen 20 XII), Jack's head independent of the outfit.
         {
             uint jn(string n)=>(uint)prof.GetMethod("Joaat",S).Invoke(null,new object[]{n});
