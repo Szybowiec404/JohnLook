@@ -1,4 +1,4 @@
-﻿// JohnLook for RDR2 Co-op 0.9.3. Local John appearance repair, including during story missions.
+// JohnLook for RDR2 Co-op 0.9.3. Local John appearance repair, including during story missions.
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -1039,7 +1039,7 @@ public sealed class JohnLook : Script {
         abilityAt=now+250;
         try{
             int player=PLAYER.PLAYER_ID(), ped=PLAYER.PLAYER_PED_ID();
-            if(ped==0||!ENTITY.DOES_ENTITY_EXIST(ped)||ENTITY.IS_ENTITY_DEAD(ped)){ abilityPed=0; abilityRestoreAt=0; switchUntil=0; carryStats=false; return; }   // death: the game's own respawn
+            if(ped==0||!ENTITY.DOES_ENTITY_EXIST(ped)||ENTITY.IS_ENTITY_DEAD(ped)){ abilityPed=0; abilityRestoreAt=0; switchUntil=0; capturedAt=0; carryStats=false; savedHealth=-1; savedDeadEye=-1; Array.Fill(savedCores,-1); return; }   // death: the game's own respawn
             if(abilityPed!=0&&ped!=abilityPed){
                 carryStats=now<=switchUntil&&switchUntil!=0;
                 abilityRestoreAt=now+1000; abilityRestores=0;
@@ -1050,7 +1050,8 @@ public sealed class JohnLook : Script {
                 if(now<abilityRestoreAt||!PED.IS_PED_READY_TO_RENDER(ped))return;
                 bool first=abilityRestores==0, coopOff=CoopDeadEyeOff();
                 if(first){
-                    carryStats=carryStats&&now-capturedAt<10000&&ENTITY.GET_ENTITY_MODEL(ped)==switchTo;
+                    // The switch deadline bounds the operation. Gold still expires from the original capture time.
+                    carryStats=carryStats&&capturedAt!=0&&ENTITY.GET_ENTITY_MODEL(ped)==switchTo;
                     if(carryStats){ switchUntil=0; RestoreCapacity(ped); }
                     int h=RestoredHealth(savedHealth,ENTITY.GET_ENTITY_MAX_HEALTH(ped,false),ENTITY.GET_ENTITY_HEALTH(ped));
                     if(h!=ENTITY.GET_ENTITY_HEALTH(ped))ENTITY.SET_ENTITY_HEALTH(ped,h,0);
