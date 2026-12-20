@@ -49,7 +49,7 @@ Add the following to the local JohnLook.ini to request John's motion type for pl
 ```ini
 [Walk]
 Enabled=Yes
-John=cowboy_e
+John=john_marston
 ```
 
-The option is off by default. JohnLook requests these types from the game and only applies a type after the game reports its asset loaded. It does not supply JMAO assets. The RDR1 walk requires the corresponding assets from an independently installed JMAO profile. Check the Walk lines in JohnLook.log and compare both characters in the same game. Weapon, holster and remote-player animations are outside this option.
+The option is off by default. It selects the in-game John Marston locomotion archetype for John and older Jack. Test it with global JMAO replacements disabled to keep a clean Arthur comparison. This requests John's story movement. It does not import JMAO's RDR1 clips or change weapon and remote-player animations. Compare both characters in the same game and check the Walk lines in JohnLook.log.

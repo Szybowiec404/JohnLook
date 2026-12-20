@@ -956,11 +956,11 @@ public sealed class JohnLook : Script {
     // Optional locomotion override for testing JMAO with John and Arthur in the same game.
     // The local animation assets still determine what each archetype actually looks like.
     static readonly bool PerCharacterWalkEnabled=ReadIni("Walk","Enabled","No").Equals("Yes",StringComparison.OrdinalIgnoreCase);
-    static readonly string JohnArchetype=ReadIni("Walk","John","cowboy_e");
+    static readonly string JohnArchetype=ReadIni("Walk","John","john_marston");
     internal static bool UsesJohnWalk(uint model)=>model==Profile.John||model==Profile.OlderJack;
     int walkPed;
     string walkWanted;
-    long walkCheckAt, walkDeadline;
+    long walkCheckAt;
     bool walkApplied;
 
     void CharacterWalkTick(object sender,EventArgs e)
@@ -974,35 +974,19 @@ public sealed class JohnLook : Script {
             if(ped==0||!CanRepair(ped)||!PED.IS_PED_ON_FOOT(ped)) return;
             uint model=ENTITY.GET_ENTITY_MODEL(ped);
             string wanted=UsesJohnWalk(model)&&!string.IsNullOrWhiteSpace(JohnArchetype)?JohnArchetype.Trim():null;
-            if(ped!=walkPed||wanted!=walkWanted)
-            {
-                if(walkApplied&&ped==walkPed)
-                    PED._CLEAR_PED_DESIRED_LOCO_FOR_MODEL(ped);
-                walkPed=ped;
-                walkWanted=wanted;
-                walkApplied=false;
-                walkDeadline=now+6000;
-                if(wanted==null) return;
-                PED._REQUEST_MOTION_TYPE_ASSET(Profile.Joaat(wanted),ped);
-                Log($"Walk: requested {wanted} for model {model:X8}");
-                return;
-            }
-            if(walkApplied||wanted==null||walkDeadline==0) return;
-            if(PED.HAS_MOTION_TYPE_ASSET_LOADED(Profile.Joaat(wanted),ped))
-            {
-                PED._SET_PED_DESIRED_LOCO_FOR_MODEL(ped,wanted);
-                walkApplied=true;
-                Log($"Walk: applied {wanted} to model {model:X8}");
-            }
-            else if(now>=walkDeadline)
-            {
-                walkDeadline=0;
-                Log($"Walk: {wanted} did not load for model {model:X8}; kept the existing walk");
-            }
+            if(ped==walkPed&&wanted==walkWanted) return;
+            if(walkApplied&&ped==walkPed)
+                PED._CLEAR_PED_DESIRED_LOCO_FOR_MODEL(ped);
+            walkPed=ped;
+            walkWanted=wanted;
+            walkApplied=false;
+            if(wanted==null) return;
+            PED._SET_PED_DESIRED_LOCO_FOR_MODEL(ped,wanted);
+            walkApplied=true;
+            Log($"Walk: set story archetype {wanted} for model {model:X8}");
         }
         catch(Exception ex) when(Recoverable(ex))
         {
-            walkDeadline=0;
             walkCheckAt=now+5000;
             Log("Walk: "+ex.GetBaseException().Message);
         }
